@@ -655,7 +655,6 @@ const allInst = PFIX.installations.map((i) => i.id).sort()
 const ownInst = (b) => PFIX.installations.filter((i) => i.branchCode === b).map((i) => i.id).sort()
 const ownCust = (b) => PFIX.customers.filter((c) => c.branchCode === b).map((c) => c.id).sort()
 const WORK_BRANCHES = ['JBD', 'SUB', 'SRG', 'TKG', 'BPN']
-const ALL_BRANCHES = ['JBD', 'SUB', 'SRG', 'TKG', 'BPN', 'JKT', 'KRG']
 const RULES = {
   id: { branchRequired: 'Cabang wajib dipilih sebelum menyimpan.', fillHint: 'Data lama ini belum punya cabang. Pilih cabang sebelum menyimpan.' },
   ko: { branchRequired: '지점을 선택해야 저장할 수 있습니다.', fillHint: '지점이 비어 있는 기존 실적입니다. 저장하려면 지점을 선택하세요.' },
@@ -875,7 +874,7 @@ async function memberBranchUi() {
     await openAs(PERSONAS.admin, '?tab=members')
     await waitFor(`!!document.querySelector('[data-member-branch]')`, 5000)
     const m = await evaluate(`(() => { const s = [...document.querySelectorAll('[data-member-branch]')]; return { n: s.length, options: s[0] ? [...s[0].options].map((o) => o.value) : [], h: s[0] ? Math.round(s[0].getBoundingClientRect().height) : 0, header: [...document.querySelectorAll('main thead th')].map((x) => x.textContent.trim()), o: overflow() }; })()`)
-    check(`권한 회원관리 ${w}: 행마다 지점 선택(전 지점 + 7개 지점·거점), 지점 열, 가로 넘침 없음${w < 800 ? `, 높이 ${MIN_TARGET}px 이상` : ''}`, m.n === 4 && same(m.options, ['', ...ALL_BRANCHES]) && m.header.includes('Cabang') && noOverflow(m.o) && (w > 800 || m.h >= MIN_TARGET), m)
+    check(`권한 회원관리 ${w}: 행마다 지점 선택(미지정 + 지점 5개, JKT·KRG 없음), 지점 열, 가로 넘침 없음${w < 800 ? `, 높이 ${MIN_TARGET}px 이상` : ''}`, m.n === 4 && same(m.options, ['', ...WORK_BRANCHES]) && !m.options.includes('JKT') && !m.options.includes('KRG') && m.header.includes('Cabang') && noOverflow(m.o) && (w > 800 || m.h >= MIN_TARGET), m)
   }
   await viewport(1440, 900)
   await evaluate(`(window.confirm = () => true, setSelect('[data-member-branch="mock-user-2"]', 'SRG'))`)
@@ -886,8 +885,45 @@ async function memberBranchUi() {
   await evaluate(`[...document.querySelectorAll('main button')].find((b) => vis(b) && ['Tambah Akun', '계정 등록'].some((t) => b.textContent.trim().includes(t)))?.click(), true`)
   await waitFor(`!!document.querySelector('[role=dialog] #memberBranch')`)
   const mf = await evaluate(`[...(document.querySelector('[role=dialog] #memberBranch')?.options ?? [])].map((o) => o.value)`)
-  check('권한 회원관리: 계정 등록 폼에 지점 선택(빈 값 = 전 지점)', same(mf, ['', ...ALL_BRANCHES]), mf)
+  check('권한 회원관리: 계정 등록 폼 지점 선택지 = 미지정(빈 값 = 전 지점) + JBD SUB SRG TKG BPN, JKT·KRG 없음', same(mf, ['', ...WORK_BRANCHES]) && !mf.includes('JKT') && !mf.includes('KRG'), mf)
   await pressEscape()
+
+  // 카드 mp-smg-04b: 이미 JKT·KRG 가 저장된 계정 — 현재 값은 유지(선택된 채로 보임), 새로 고를 수는 없음, 경고 문구(ID·KO)
+  const WARN = {
+    id: 'Cabang tersimpan bukan cabang kerja (pusat/gudang). Pilih salah satu dari JBD·SUB·SRG·TKG·BPN atau kosongkan.',
+    ko: '저장된 지점이 실적 지점이 아닙니다(본사·거점). JBD·SUB·SRG·TKG·BPN 중에서 고르거나 비워 두세요.',
+  }
+  // mock 회원 목록은 메모리에만 있어 새로고침하면 초기화 → 페이지 안에서 PATCH 한 뒤 다른 탭 → 회원관리 탭으로 다시 들어가 목록을 새로 읽습니다.
+  const reenterMembers = async () => {
+    await evaluate(`[...document.querySelectorAll('header nav button')].find((b) => ['Laporan Kerja', '장착 실적'].includes(b.textContent.trim()))?.click(), true`)
+    await sleep(300)
+    await evaluate(`[...document.querySelectorAll('header nav button')].find((b) => ['Manajemen Anggota', '회원관리'].includes(b.textContent.trim()))?.click(), true`)
+    await waitFor(`!!document.querySelector('[data-member-branch="mock-user-2"]')`, 5000)
+    await sleep(300)
+  }
+  for (const lng of ['id', 'ko']) {
+    await viewport(1440, 900)
+    await openAs(PERSONAS.admin, '?tab=members', lng)
+    await waitFor(`!!document.querySelector('[data-member-branch="mock-user-2"]')`, 5000)
+    for (const code of ['KRG', 'JKT']) {
+      const set = await api('PATCH', '/mobil-press/members/mock-user-2', { role: 'staff', branchCode: code })
+      await reenterMembers()
+      for (const [w, h] of [[1440, 900], [390, 844], [320, 700]]) {
+        await viewport(w, h)
+        await sleep(200)
+        const r = await evaluate(`(() => { const s = document.querySelector('[data-member-branch="mock-user-2"]'); const other = document.querySelector('[data-member-branch]:not([data-member-branch="mock-user-2"])'); const warn = document.querySelector('[data-member-branch-warn="mock-user-2"]'); return { value: s?.value, opts: [...(s?.options ?? [])].map((o) => ({ v: o.value, d: o.disabled })), otherOpts: other ? [...other.options].map((o) => o.value) : [], warn: warn ? { text: warn.textContent.trim(), ...readable(warn) } : null, o: overflow() }; })()`)
+        const legacy = r.opts.find((x) => x.v === code)
+        const selectable = r.opts.filter((x) => !x.d).map((x) => x.v)
+        check(`권한 회원관리 ${w} ${lng.toUpperCase()}: ${code} 저장 계정 → 현재 값 ${code} 유지(선택 불가 표시), 선택 가능 = 미지정+5개, 다른 행엔 ${code} 없음, 경고 문구, 넘침 없음`, set.status === 200 && r.value === code && legacy?.d === true && same(selectable, ['', ...WORK_BRANCHES]) && same(r.otherOpts, ['', ...WORK_BRANCHES]) && r.warn?.text === WARN[lng] && r.warn.ok && noOverflow(r.o), r)
+      }
+    }
+  }
+  await viewport(1440, 900)
+  await evaluate(`(window.confirm = () => true, setSelect('[data-member-branch="mock-user-2"]', 'SRG'))`)
+  await sleep(400)
+  const fixed = (await api('GET', '/mobil-press/members')).body?.find((x) => x.userId === 'mock-user-2')
+  const gone = await evaluate(`({ opts: [...(document.querySelector('[data-member-branch="mock-user-2"]')?.options ?? [])].map((o) => o.value), warn: !!document.querySelector('[data-member-branch-warn="mock-user-2"]') })`)
+  check('권한 회원관리: JKT 저장 계정을 SRG 로 바꾸면 저장되고 JKT 선택지·경고가 사라짐', fixed?.branchCode === 'SRG' && same(gone.opts, ['', ...WORK_BRANCHES]) && !gone.warn, { fixed, gone })
 }
 
 // 정적 점검 — SQL(문법 개요·정책 대상·역할 조건), Code.gs, branches.ts ↔ DB 값

@@ -4,7 +4,7 @@ import { KeyRound, Loader2, Plus, Search, Trash2, Users } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 import { apiFetch, dataMode } from '@/lib/api'
 import { currentUser, mockUserId } from '@/lib/auth-state'
-import { branches } from '@/lib/branches'
+import { branchName, findBranch, isWorkBranch, workBranches } from '@/lib/branches'
 import { formatDateTime, formatDay, parseApi } from '@/lib/format'
 import { lang, t } from '@/lib/i18n'
 import MemberFormModal from '@/components/MemberFormModal.vue'
@@ -50,12 +50,22 @@ function isSelf(member: MemberAccount): boolean {
   return !!selfId && member.userId === selfId
 }
 
-// 담당 지점 선택지 — '' = 전 지점, 그 밖은 branches 마스터 전체(지점·본사·거점)
+// 담당 지점 선택지 — '' = 전 지점 + 지점 5개(workBranches). JKT 본사·KRG 거점은 지정 금지(2026-11-27 카드 mp-smg-04b)
 const branchOptions = computed(() => [
   { value: '', label: t('member.branchAll') },
-  ...branches.map((b) => ({ value: b.code, label: `${b.code} · ${lang.value === 'ko' ? b.nameKo : b.nameId}` })),
+  ...workBranches.map((b) => ({ value: b.code, label: `${b.code} · ${lang.value === 'ko' ? b.nameKo : b.nameId}` })),
 ])
 const branchLabel = (code: string) => branchOptions.value.find((o) => o.value === code)?.label ?? code
+
+// 이미 JKT·KRG(또는 마스터에 없는 값)가 저장된 계정 — 선택지에 없으면 select 가 빈 값처럼 보여 현재 값이 사라지므로
+// 그 값만 '선택 불가' 옵션으로 남기고, 표 위에 경고를 띄운다(모바일에선 표가 가로 스크롤이라 셀 안 경고는 안 보임).
+const legacyBranch = (member: MemberAccount) => {
+  const code = member.branchCode ?? ''
+  return code && !isWorkBranch(code) ? code : ''
+}
+const legacyLabel = (code: string) =>
+  `${findBranch(code) ? `${code} · ${branchName(code, lang.value)}` : code} (${t('member.branchLegacyOption')})`
+const legacyMembers = computed(() => members.value.filter((m) => legacyBranch(m)))
 
 async function load() {
   loading.value = true
@@ -249,6 +259,12 @@ onMounted(load)
 
     <section v-else class="rounded-lg border border-border bg-card">
       <p class="border-b border-border px-4 py-2.5 text-xs text-muted-foreground">{{ t('member.hint') }} {{ t('member.branchHint') }}</p>
+      <ul v-if="legacyMembers.length" class="space-y-1 border-b border-warning-border bg-warning-soft px-4 py-2.5 text-xs text-foreground">
+        <li v-for="m in legacyMembers" :key="m.userId" class="break-words">
+          <strong class="font-semibold">{{ m.name || m.email }} ({{ m.branchCode }})</strong> ·
+          <span :data-member-branch-warn="m.userId">{{ t('member.branchLegacyWarn') }}</span>
+        </li>
+      </ul>
       <div class="relative overflow-x-auto">
         <table class="asm-table w-full min-w-220 text-left text-sm">
           <thead>
@@ -307,6 +323,7 @@ onMounted(load)
                   class="h-11 rounded-md border border-border bg-card px-2 text-xs text-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:bg-secondary disabled:opacity-60 sm:h-8"
                   @change="onBranchChange(member, $event)"
                 >
+                  <option v-if="legacyBranch(member)" :value="legacyBranch(member)" disabled>{{ legacyLabel(legacyBranch(member)) }}</option>
                   <option v-for="o in branchOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
                 </select>
               </td>

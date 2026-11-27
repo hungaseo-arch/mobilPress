@@ -42,6 +42,9 @@ export const workBranches = branches.filter((b) => b.kind === 'branch' && b.acti
 export const workSites = branches.filter((b) => b.kind === 'site' && b.active)
 export const activeVehicles = vehicles.filter((v) => v.active)
 
+// 계정 담당 지점으로 고를 수 있는지 — workBranches 와 같은 기준(JKT·KRG 는 지정 금지, 2026-11-27 카드 mp-smg-04b)
+export const isWorkBranch = (code: string) => workBranches.some((b) => b.code === code)
+
 export const findVehicle = (code: string) => vehicles.find((v) => v.code === code)
 export const findBranch = (code: string) => branches.find((b) => b.code === code)
 

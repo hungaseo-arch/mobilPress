@@ -85,6 +85,11 @@ const messages: Record<string, { id: string; ko: string }> = {
   'member.confirmBranch': { id: 'Ubah cabang {name} menjadi {branch}?', ko: '{name} 의 담당 지점을 {branch}(으)로 바꿀까요?' },
   'member.branchUpdated': { id: 'Cabang diperbarui.', ko: '담당 지점을 바꿨습니다.' },
   'member.branchUpdateFail': { id: 'Gagal mengubah cabang.', ko: '담당 지점 변경에 실패했습니다.' },
+  'member.branchLegacyWarn': {
+    id: 'Cabang tersimpan bukan cabang kerja (pusat/gudang). Pilih salah satu dari JBD·SUB·SRG·TKG·BPN atau kosongkan.',
+    ko: '저장된 지점이 실적 지점이 아닙니다(본사·거점). JBD·SUB·SRG·TKG·BPN 중에서 고르거나 비워 두세요.',
+  },
+  'member.branchLegacyOption': { id: 'tidak bisa dipilih', ko: '선택 불가' },
   'member.branchHint': { id: 'Akun dengan cabang hanya melihat dan mengubah data cabangnya. Kosong = semua cabang.', ko: '지점을 지정한 계정은 그 지점 자료만 보고 수정합니다. 비우면 전 지점입니다.' },
   'member.add': { id: 'Tambah Akun', ko: '계정 등록' },
   'member.add.title': { id: 'Daftarkan Akun Baru', ko: '신규 계정 등록' },
