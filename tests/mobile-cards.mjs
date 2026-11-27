@@ -814,10 +814,18 @@ async function roleUiMatrix() {
   check('권한 화면 KRG staff: 등록 폼 지점 KRG 고정, 요청고객 빈 값·필수', f && f.disabled && f.branch === 'KRG' && same(f.options, ['KRG']) && f.distributor === '' && f.distRequired, f)
   await pressEscape()
 
-  // 지점 미지정 staff — 전 지점 보임, 지점 필터 숨김(admin 전용), 지점 선택 필수, 요청고객 기본값 유지
+  // 지점 미지정 staff — 전 지점 보임, 지점 필터 보임(카드 mp-smg-04 추가 결정: 지점 미지정 계정 모두), 지점 선택 필수, 요청고객 기본값 유지
   await openAs(PERSONAS.free, '')
   u = await uiOf()
-  check('권한 화면 지점 미지정 staff: 지점 필터 숨김(admin 전용), 등록 버튼, 로그/회원 탭 없음', !u.filter && u.add === 1 && u.tabs.length === 4, u)
+  check('권한 화면 지점 미지정 staff: 지점 필터 보임(지점 미지정 계정), 등록 버튼, 로그/회원 탭 없음', u.filter && u.add === 1 && u.tabs.length === 4 && noOverflow(u.o), u)
+  await evaluate(`setSelect('#filter-branch', 'SRG')`)
+  await sleep(200)
+  u = await uiOf()
+  check('권한 화면 지점 미지정 staff: 지점 필터 SRG → SRG 실적(i02·i07)만', same(u.rows, ownInst('SRG')), u.rows)
+  await openAs(PERSONAS.free, '?branch=SRG')
+  u = await uiOf()
+  check('권한 화면 지점 미지정 staff: URL ?branch=SRG 적용', same(u.rows, ownInst('SRG')), u.rows)
+  await openAs(PERSONAS.free, '')
   await openAdd()
   f = await formState()
   check('권한 화면 지점 미지정 staff: 지점 선택 가능·필수, 요청고객 기본값 유지', f && !f.disabled && same(f.options, ['', ...WORK_BRANCHES]) && f.distributor === 'PT. Total Tire Bank', f)
@@ -830,7 +838,15 @@ async function roleUiMatrix() {
   // user — 조회만
   await openAs(PERSONAS.user)
   u = await uiOf()
-  check('권한 화면 user: 등록 버튼·지점 필터·로그/회원 탭 없음', u.add === 0 && !u.filter && u.tabs.length === 4, u)
+  check('권한 화면 user(지점 미지정): 지점 필터 보임, 등록 버튼·로그/회원 탭 없음', u.add === 0 && u.filter && u.tabs.length === 4 && noOverflow(u.o), u)
+  for (const [w, h] of [[320, 700], [390, 844]]) {
+    await viewport(w, h)
+    await openAs(PERSONAS.free, '', 'ko')
+    const fb = await evaluate(`(() => { const s = document.querySelector('#filter-branch'); return s ? { ...readable(s), h: Math.round(s.getBoundingClientRect().height) } : null; })()`)
+    const o = await evaluate('overflow()')
+    check(`권한 화면 ${w} 지점 미지정 staff: 지점 필터 보임·높이 ${MIN_TARGET}px 이상·넘침 없음`, fb?.ok && fb.h >= MIN_TARGET && noOverflow(o), { fb, o })
+  }
+  await viewport(1440, 900)
 
   // KO 문구 + 모바일 320·390 넘침
   for (const [w, h] of [[320, 700], [390, 844]]) {
@@ -927,6 +943,271 @@ function staticChecks() {
   // 5) 문서
   const roles = read('docs/ROLES.md')
   check('정적 ROLES.md: 역할 × 지점 범위 × 동작 매트릭스 표', /\|\s*역할\s*\|\s*지점 범위\s*\|/.test(roles), null)
+
+  // 6) 카드 mp-smg-04 — 수금 SQL·할인율 점검 SQL·schema.sql·ROLES.md
+  const colRaw = read('sql/2026-11-27_collection.sql')
+  const col = strip(colRaw).toLowerCase().replace(/\s+/g, ' ')
+  const colStmts = col.split(/;(?![^$]*\$\$)/).map((x) => x.trim()).filter(Boolean)
+  const colParens = colStmts.every((st) => [...st].reduce((n, c) => (n < 0 ? n : n + (c === '(' ? 1 : c === ')' ? -1 : 0)), 0) === 0)
+  check('정적 SQL 카드4: collection.sql 있음, begin/commit 1쌍, 문장마다 괄호 짝', !!colRaw && (col.match(/\bbegin;/g) ?? []).length === 1 && (col.match(/\bcommit;/g) ?? []).length === 1 && colParens, { exists: !!colRaw, statements: colStmts.length, colParens })
+  const colDefs = {
+    collected_amount: /add column collected_amount bigint not null default 0/,
+    collected_date: /add column collected_date date( null)?[ ,;]/,
+    payment_status: /add column payment_status text not null default 'unpaid' check \(payment_status in \('unpaid', 'partial', 'paid', 'waived'\)\)/,
+    adjust_reason: /add column adjust_reason text not null default ''/,
+  }
+  const colHits = Object.fromEntries(Object.entries(colDefs).map(([k, re]) => [k, re.test(col)]))
+  check('정적 SQL 카드4: 4개 열 정의(collected_amount bigint not null default 0 · collected_date date null · payment_status 4값 check default unpaid · adjust_reason text not null default \'\')', Object.values(colHits).every(Boolean), colHits)
+  const colUpdates = col.match(/\bupdate public\.\w+/g) ?? []
+  check('정적 SQL 카드4: 백필 UPDATE 1문장 — payment_status = paid, collected_amount = received_amount (열을 새로 만든 경우에만)', colUpdates.length === 1 && /update public\.installations set payment_status = 'paid', collected_amount = received_amount/.test(col) && /if not exists \(select 1 from information_schema\.columns/.test(col), colUpdates)
+  check('정적 SQL 카드4: 본문에 DELETE·DROP·received_amount/discount_rate 변경 없음, 되돌리기 주석 포함', !/\bdelete from\b/.test(col) && !/\bdrop\b/.test(col) && !/set [^;]*\b(received_amount|discount_rate) =/.test(col) && /되돌리기/.test(colRaw) && /-- *alter table public\.installations/.test(colRaw.toLowerCase()) && /-- *drop column if exists payment_status/.test(colRaw.toLowerCase()), null)
+  const dcRaw = read('sql/2026-11-27_discount_check.sql')
+  const dc = strip(dcRaw).toLowerCase().replace(/\s+/g, ' ')
+  const dcStmts = dc.split(';').map((x) => x.trim()).filter(Boolean)
+  check('정적 SQL 카드4: discount_check.sql 은 SELECT 만(쓰기·DDL 없음), 할인율·서비스비·출장비·수령액·계산식·차이', !!dcRaw && dcStmts.length > 0 && dcStmts.every((st) => /^(select|with)\b/.test(st)) && !/\b(insert|update|delete|alter|drop|create|truncate|grant|revoke|begin|commit)\b/.test(dc) && ['discount_rate', 'service_fee', 'mobilization_fee', 'received_amount', '(100 - discount_rate)'].every((k) => dc.includes(k)), dcStmts.map((x) => x.slice(0, 60)))
+  const sch4 = strip(read('db/schema.sql')).toLowerCase().replace(/\s+/g, ' ')
+  check('정적 schema.sql 카드4: installations 수금 4열(create table + add column if not exists) 반영', ['collected_amount bigint not null default 0', 'collected_date date', "payment_status text not null default 'unpaid' check (payment_status in ('unpaid', 'partial', 'paid', 'waived'))", "adjust_reason text not null default ''"].every((k) => sch4.split(k).length >= 3), null)
+  const seedSql = read('db/seed.sql').toLowerCase()
+  check('정적 seed.sql 카드4: 시드 실적 수금 완료·수금액 = 수령액', /payment_status/.test(seedSql) && /collected_amount/.test(seedSql), null)
+  check('정적 ROLES.md 카드4: 계정 담당 지점은 JBD·SUB·SRG·TKG·BPN 중에서만, JKT·KRG 지정 금지 / 지점 필터는 지점 미지정 계정 모두', /JBD·SUB·SRG·TKG·BPN/.test(roles) && /JKT·KRG[^\n]*금지/.test(roles) && /지점 미지정[^\n]*지점 필터|지점 필터[^\n]*지점 미지정/.test(roles), null)
+}
+
+// ── 수금·할인율·취소 제외 (카드 mp-smg-04) ─────────────────────────
+// 할인율 계산식 = 서비스비 × (100 − 할인율)/100 + 출장비, 할인율 0~100 정수 검증, 수금 필드(수금액·차이·상태·사유),
+// 취소 건 합계 제외(목록엔 유지) + '목록 N건 · 합계 대상 M건', 시드 3행 값 유지, 모바일 수금 상태 표시.
+const C4 = {
+  id: {
+    discountRange: 'Diskon harus bilangan bulat 0–100.',
+    reasonRequired: 'Jumlah dibayar berbeda dari tagihan. Isi alasan selisih sebelum menyimpan.',
+    pay: { unpaid: 'Belum dibayar', partial: 'Dibayar sebagian', paid: 'Lunas', waived: 'Dibebaskan' },
+    split: (n, m, c) => `Daftar ${n} item · dihitung ${m} item (${c} batal tidak dihitung)`,
+    cancelled: 'Batal · tidak dihitung',
+  },
+  ko: {
+    discountRange: '할인율은 0~100 사이 정수로 입력하세요.',
+    reasonRequired: '수금액이 청구액과 다릅니다. 차이 사유를 입력해야 저장할 수 있습니다.',
+    pay: { unpaid: '미수', partial: '부분 수금', paid: '수금 완료', waived: '면제' },
+    split: (n, m, c) => `목록 ${n}건 · 합계 대상 ${m}건 (취소 ${c}건 제외)`,
+    cancelled: '취소 · 합계 제외',
+  },
+}
+const fill = (sel, v) => evaluate(`(() => { const i = document.querySelector('[role=dialog] ${sel}'); if (!i) return false; i.value = ${JSON.stringify(String(v))}; i.dispatchEvent(new Event(i.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })); return true; })()`)
+const fieldVal = (sel) => evaluate(`document.querySelector('[role=dialog] ${sel}')?.value ?? null`)
+const fieldDigits = (sel) => evaluate(`Number((document.querySelector('[role=dialog] ${sel}')?.value ?? '').replace(/[^0-9]/g, ''))`)
+const rowByName = (name) => evaluate(`(() => { const d = JSON.parse(localStorage.getItem('mobilpress-data-v1')); return d.installations.find((x) => x.customerName === ${JSON.stringify(name)}) ?? null; })()`)
+const dialogOpen = () => evaluate(`!!document.querySelector('[role=dialog]')`)
+async function openWith(data, query = '', lang = 'id', persona = null) {
+  await send('Page.navigate', { url: BASE })
+  await waitFor(`document.readyState === 'complete'`)
+  await evaluate(`(localStorage.setItem('mobilpress-data-v1', ${JSON.stringify(JSON.stringify(data))}), localStorage.setItem('mobilpress-lang', '${lang}'), ${persona ? `localStorage.setItem('mobilpress-mock-persona', ${JSON.stringify(JSON.stringify(persona))})` : `localStorage.removeItem('mobilpress-mock-persona')`}, true)`)
+  await send('Page.navigate', { url: BASE + query })
+  const ready = await waitFor(`document.readyState === 'complete' && !!document.querySelector('main') && !document.querySelector('main [role=status].py-14')`, 10000)
+  if (!ready) throw new Error(`화면 준비 실패(openWith): ${query}`)
+  await sleep(400)
+}
+// 등록 폼 기본 입력 — 지점 SUB, 서비스비 1,000,000, 출장비 0, 할인율 0 → 청구(수령 예정) 1,000,000
+async function addBase() {
+  await openAdd()
+  await evaluate(`setSelect('#branchCode', 'SUB')`)
+  await fill('#serviceFee', '1000000')
+  await fill('#mobilizationFee', '0')
+  await fill('#discountRate', '0')
+  await sleep(80)
+}
+// 취소 건이 섞인 고정 데이터: i02(SRG·11월·ALPHA·2,700,000) 취소. 수금 상태: i01 부분, i03 미수, 나머지(필드 없음)는 백필과 같이 '수금 완료'.
+const CFIX = JSON.parse(JSON.stringify(FIXTURE))
+CFIX.installations.find((i) => i.id === 'i02').status = 'cancelled'
+Object.assign(CFIX.installations.find((i) => i.id === 'i01'), { paymentStatus: 'partial', collectedAmount: 1000000000, collectedDate: '2026-11-21', adjustReason: 'Sisa ditagih bulan depan' })
+Object.assign(CFIX.installations.find((i) => i.id === 'i03'), { paymentStatus: 'unpaid', collectedAmount: 0, collectedDate: '', adjustReason: '' })
+const CANCELLED = 2700000
+const alphaReceived = FIXTURE.installations.filter((i) => i.customerName === ALPHA).reduce((s, i) => s + i.receivedAmount, 0)
+const alphaCount = FIXTURE.installations.filter((i) => i.customerName === ALPHA).length
+
+async function discountFormula() {
+  await viewport(1440, 900)
+  await open()
+  await openAdd()
+  const init = { status: await fieldVal('#paymentStatus'), collected: await fieldDigits('#collectedAmount') }
+  check('수금 카드4 등록 폼: 새 실적 수금 상태 기본값 미수(unpaid)·수금액 0', init.status === 'unpaid' && init.collected === 0, init)
+  for (const rate of [0, 30, 50, 100]) {
+    for (const mob of [0, 150000]) {
+      await fill('#serviceFee', '1000000')
+      await fill('#mobilizationFee', String(mob))
+      await fill('#discountRate', String(rate))
+      await sleep(80)
+      const got = await fieldDigits('#receivedAmount')
+      const want = (1000000 * (100 - rate)) / 100 + mob
+      check(`수금 카드4 할인율 ${rate}% · 출장비 ${mob ? fmt(mob) : '없음'}: 자동 수령 예정 = 1,000,000 × (100 − ${rate})/100 + 출장비 = ${fmt(want)}`, got === want, { got, want })
+    }
+  }
+  await pressEscape()
+  await waitFor(`!document.querySelector('[role=dialog]')`)
+  // 할인율 0~100 정수 검증
+  for (const bad of ['101', '-5', '30.5']) {
+    const name = `PT Diskon ${bad}`
+    await addBase()
+    await fill('#discountRate', bad)
+    await submitForm(name)
+    await sleep(300)
+    const al = await alertText()
+    check(`수금 카드4 할인율 ${bad}: 저장 안 됨, 오류 문구(ID "${C4.id.discountRange}")`, (await dialogOpen()) && !(await rowByName(name)) && al.some((a) => a.text === C4.id.discountRange && a.ok), al)
+    await pressEscape()
+    await waitFor(`!document.querySelector('[role=dialog]')`)
+  }
+  await addBase()
+  await fill('#discountRate', '30')
+  await sleep(80)
+  await submitForm('PT Diskon 30')
+  await waitFor(`!document.querySelector('[role=dialog]')`, 5000)
+  await sleep(300)
+  const ok30 = await rowByName('PT Diskon 30')
+  check('수금 카드4 할인율 30 저장 → discountRate 30·수령 예정 700,000', ok30?.discountRate === 30 && ok30.receivedAmount === 700000, ok30 && { discountRate: ok30.discountRate, receivedAmount: ok30.receivedAmount })
+}
+
+async function collectionForm() {
+  await viewport(1440, 900)
+  await open()
+  const cases = [
+    { key: '부족', name: 'PT Bayar Kurang', collected: 800000, want: 'partial', diff: -200000, reason: true },
+    { key: '초과', name: 'PT Bayar Lebih', collected: 1200000, want: 'paid', diff: 200000, reason: true },
+    { key: '일치', name: 'PT Bayar Pas', collected: 1000000, want: 'paid', diff: 0, reason: false },
+    { key: '면제', name: 'PT Bayar Bebas', collected: 0, status: 'waived', want: 'waived', diff: -1000000, reason: true },
+  ]
+  for (const c of cases) {
+    await addBase()
+    if (c.status) await fill('#paymentStatus', c.status)
+    await fill('#collectedAmount', String(c.collected))
+    await fill('#collectedDate', '2026-11-27')
+    await sleep(100)
+    const st = await fieldVal('#paymentStatus')
+    const diff = await evaluate(`(() => { const e = document.querySelector('[role=dialog] [data-field=collect-diff]'); return e ? { v: Number(e.dataset.diff), text: e.textContent.trim(), ...readable(e) } : null; })()`)
+    check(`수금 카드4 ${c.key}: 청구 1,000,000 · 수금 ${fmt(c.collected)} → 상태 ${c.want}, 차이 ${c.diff} 자동 표시`, st === c.want && diff?.v === c.diff && diff.ok, { st, diff })
+    await submitForm(c.name)
+    await sleep(300)
+    if (c.reason) {
+      const al = await alertText()
+      check(`수금 카드4 ${c.key}: 차이 ≠ 0 이면 사유 없이 저장 안 됨(문구 "${C4.id.reasonRequired}")`, (await dialogOpen()) && !(await rowByName(c.name)) && al.some((a) => a.text === C4.id.reasonRequired && a.ok), al)
+      await fill('#adjustReason', `Alasan ${c.key}`)
+      await submitForm(c.name)
+    }
+    await waitFor(`!document.querySelector('[role=dialog]')`, 5000)
+    await sleep(300)
+    const r = await rowByName(c.name)
+    const got = r && { receivedAmount: r.receivedAmount, collectedAmount: r.collectedAmount, collectedDate: r.collectedDate, paymentStatus: r.paymentStatus, adjustReason: r.adjustReason }
+    check(`수금 카드4 ${c.key}: 저장 값(수령 예정 1,000,000 · 수금 ${fmt(c.collected)} · ${c.want}${c.reason ? ' · 사유' : ''})`, !!r && r.receivedAmount === 1000000 && r.collectedAmount === c.collected && r.collectedDate === '2026-11-27' && r.paymentStatus === c.want && r.adjustReason === (c.reason ? `Alasan ${c.key}` : ''), got)
+    if (await dialogOpen()) await pressEscape()
+  }
+  // 수동 수령액 조정 사유 — 같은 사유 칸에 기록, 기존 값(할인율 50 외 행)은 열고 저장해도 그대로
+  const LEGACY = JSON.parse(JSON.stringify(FIXTURE))
+  LEGACY.installations.push(inst('i20', '2026-11-25', BETA, 1, 300000, { serviceFee: 1000000, discountRate: 30, ...unit('SUB') }))
+  await openWith(LEGACY)
+  await evaluate(`[...document.querySelectorAll('[data-row-id="i20"] button')].find(vis)?.click(), true`)
+  await waitFor(`!!document.querySelector('[role=dialog] #receivedAmount')`)
+  const leg = { received: await fieldDigits('#receivedAmount'), rate: await fieldVal('#discountRate'), status: await fieldVal('#paymentStatus'), collected: await fieldDigits('#collectedAmount'), reasonField: !!(await evaluate(`!!document.querySelector('[role=dialog] #adjustReason')`)) }
+  await fill('#adjustReason', 'Diskon lama 30% (rumus lama)')
+  await evaluate(`document.querySelector('[role=dialog] form')?.requestSubmit(), true`)
+  await waitFor(`!document.querySelector('[role=dialog]')`, 5000)
+  await sleep(300)
+  const saved = await evaluate(`JSON.parse(localStorage.getItem('mobilpress-data-v1')).installations.find((x) => x.id === 'i20')`)
+  check('수금 카드4 기존 행(할인율 30·수령액 300,000) 열기·저장 → 수령액·할인율 그대로, 수금 완료(백필과 같음), 조정 사유 기록', leg.received === 300000 && leg.rate === '30' && leg.status === 'paid' && leg.collected === 300000 && leg.reasonField && saved?.receivedAmount === 300000 && saved.discountRate === 30 && saved.adjustReason === 'Diskon lama 30% (rumus lama)', { leg, saved: saved && { receivedAmount: saved.receivedAmount, discountRate: saved.discountRate, paymentStatus: saved.paymentStatus, adjustReason: saved.adjustReason } })
+}
+
+async function cancelledTotals() {
+  const want = totalReceived - CANCELLED
+  // API 요약(buildSummary)
+  await viewport(1440, 900)
+  await openWith(CFIX)
+  const d = await api('GET', '/mobil-press/data')
+  check('수금 카드4 취소 제외: 요약(buildSummary) 건수 11·수령액 합계에서 취소 건 제외, 목록 응답은 12건 유지', d.body?.summary?.totalInstallations === 11 && d.body.summary.totalRevenue === want && d.body.installations.length === 12, { summary: d.body?.summary, n: d.body?.installations?.length })
+  // PC 장착 실적: 목록 유지·취소 표시·합계·건수 구분·KPI·지점별 집계
+  const pc = await evaluate(`({ rows: visibleRows().map((e) => e.dataset.rowId), total: totalReceivedText(), split: [...document.querySelectorAll('[data-total=count]')].filter(vis).map((e) => e.textContent.trim()), badge: (() => { const e = [...document.querySelectorAll('[data-row-id="i02"] [data-col=status]')].find(vis); return e ? { text: e.textContent.trim(), ...readable(e) } : null; })(), kpiJobs: document.querySelector('[data-kpi=jobs]')?.textContent ?? '', kpiReceived: document.querySelector('[data-kpi=received]')?.textContent ?? '', cols: [...scope().querySelectorAll('table')].find(vis)?.querySelectorAll('thead th').length, o: overflow() })`)
+  check('수금 카드4 취소 제외 1440: 취소 행(i02) 목록 유지 + 취소 표시', pc.rows.includes('i02') && pc.badge?.text === C4.id.cancelled && pc.badge.ok, { rows: pc.rows, badge: pc.badge })
+  check(`수금 카드4 취소 제외 1440: 합계 수령액 ${idr(want)} · "${C4.id.split(12, 11, 1)}" · 표 9열 · 넘침 없음`, pc.total === idr(want) && same(pc.split, [C4.id.split(12, 11, 1)]) && pc.cols === 9 && noOverflow(pc.o), pc)
+  check('수금 카드4 취소 제외 1440: KPI 작업 건수 11·수령액에서 취소 제외', pc.kpiJobs.includes('11 item') && pc.kpiReceived.includes(idr(want)), { jobs: pc.kpiJobs, received: pc.kpiReceived })
+  const bd = await evaluate(`bdGroup('branch')`)
+  const srgRow = bd.find((r) => r.key === 'SRG')
+  check('수금 카드4 취소 제외: 지점별 집계 SRG 는 취소 건 빼고 1건·수령액', srgRow?.count === 1 && srgRow.received === srgReceived - CANCELLED && bd.reduce((s, r) => s + r.received, 0) === want, { srgRow, sum: bd.reduce((s, r) => s + r.received, 0) })
+  // 고객별 매출 + 고객 이력 모달
+  await openWith(CFIX, '?tab=revenue')
+  const cust = await evaluate(`({ total: readable(byText(${JSON.stringify(idr(want))})), alpha: readable(byText(${JSON.stringify(idr(alphaReceived - CANCELLED))})) })`)
+  check('수금 카드4 취소 제외: 고객별 매출 합계·ALPHA 매출에서 취소 건 제외', cust.total.ok && cust.alpha.ok, cust)
+  // 고객명 버튼은 sr-only 안내(— rowHint)를 함께 담고 있어 이름으로 시작하는 버튼을 고릅니다
+  await evaluate(`[...sec().querySelectorAll('button')].find((b) => vis(b) && b.textContent.trim().startsWith(${JSON.stringify(ALPHA)}))?.click(), true`)
+  await waitFor(`!!document.querySelector('[role=dialog] table')`)
+  const cm = await evaluate(`(() => { const d = document.querySelector('[role=dialog]'); const f = d?.querySelector('tfoot')?.textContent.replace(/\\s+/g, ' ').trim() ?? ''; return { foot: f, badges: [...(d?.querySelectorAll('[data-col=status]') ?? [])].filter(vis).map((e) => e.textContent.trim()), rows: d?.querySelectorAll('tbody tr').length }; })()`)
+  check(`수금 카드4 취소 제외: 고객 이력 모달 — 목록 ${alphaCount}건 유지·취소 표시, 합계 "${C4.id.split(alphaCount, alphaCount - 1, 1)}"·${idr(alphaReceived - CANCELLED)}`, cm.rows === alphaCount && same(cm.badges, [C4.id.cancelled]) && cm.foot.includes(C4.id.split(alphaCount, alphaCount - 1, 1)) && cm.foot.includes(idr(alphaReceived - CANCELLED)), cm)
+  await pressEscape()
+  // 월별 매출 + 월 이력 모달
+  await openWith(CFIX, '?tab=revenue&sub=month')
+  const mon = await evaluate(`(() => { const tr = [...scope().querySelectorAll('tbody tr')].find((r) => vis(r) && r.textContent.includes('2026-11')); return { row: tr?.textContent.replace(/\\s+/g, ' ').trim() ?? '', total: readable(byText(${JSON.stringify(idr(want))})) }; })()`)
+  check('수금 카드4 취소 제외: 월별 매출 2026-11 은 2건·수령액에서 취소 제외, 합계도 제외', mon.row.includes('2 item') && mon.row.includes(idr(novReceived - CANCELLED)) && mon.total.ok, mon)
+  await evaluate(`[...scope().querySelectorAll('tbody tr')].find((r) => vis(r) && r.textContent.includes('2026-11'))?.querySelector('button')?.click(), true`)
+  await waitFor(`!!document.querySelector('[role=dialog] table')`)
+  const mm = await evaluate(`(() => { const d = document.querySelector('[role=dialog]'); return { foot: d?.querySelector('tfoot')?.textContent.replace(/\\s+/g, ' ').trim() ?? '', badges: [...(d?.querySelectorAll('[data-col=status]') ?? [])].filter(vis).map((e) => e.textContent.trim()), rows: d?.querySelectorAll('tbody tr').length }; })()`)
+  check(`수금 카드4 취소 제외: 월 이력 모달 — 목록 3건 유지·취소 표시, 합계 "${C4.id.split(3, 2, 1)}"·${idr(novReceived - CANCELLED)}`, mm.rows === 3 && same(mm.badges, [C4.id.cancelled]) && mm.foot.includes(C4.id.split(3, 2, 1)) && mm.foot.includes(idr(novReceived - CANCELLED)), mm)
+  await pressEscape()
+  // 모바일 320·390 KO: 건수 구분 문구·취소 표시·합계, 넘침 없음
+  for (const [w, h] of [[320, 700], [390, 844]]) {
+    await viewport(w, h)
+    await openWith(CFIX, '', 'ko')
+    const m = await evaluate(`({ split: [...document.querySelectorAll('[data-total=count]')].filter(vis).map((e) => ({ text: e.textContent.trim(), ...readable(e) })), badge: (() => { const e = [...document.querySelectorAll('[data-row-id="i02"] [data-col=status]')].find(vis); return e ? { text: e.textContent.trim(), ...readable(e) } : null; })(), total: totalReceivedText(), o: overflow() })`)
+    check(`수금 카드4 취소 제외 ${w} KO: "${C4.ko.split(12, 11, 1)}"·취소 표시("${C4.ko.cancelled}")·합계 ${idr(want)}, 넘침 없음`, m.split.length === 1 && m.split[0].text === C4.ko.split(12, 11, 1) && m.split[0].ok && m.badge?.text === C4.ko.cancelled && m.badge.ok && m.total === idr(want) && noOverflow(m.o), m)
+  }
+  // 취소 건이 없으면 건수 구분 줄은 나오지 않음(기존 합계 라벨만)
+  await viewport(1440, 900)
+  await open()
+  const none = await evaluate(`[...document.querySelectorAll('[data-total=count]')].filter(vis).length`)
+  check('수금 카드4: 취소 건이 없으면 건수 구분 줄 없음(기존 합계 라벨 그대로)', none === 0, none)
+}
+
+async function paymentBadges() {
+  for (const [w, h] of [[320, 700], [390, 844]]) {
+    for (const lang of ['id', 'ko']) {
+      await viewport(w, h)
+      await openWith(CFIX, '', lang)
+      const b = await evaluate(`visibleRows().map((li) => { const e = [...li.querySelectorAll('[data-col=payment]')].find(vis); return { id: li.dataset.rowId, text: e?.textContent.trim() ?? null, ...(e ? readable(e) : { ok: false }) }; })`)
+      const o = await evaluate('overflow()')
+      const P = C4[lang].pay
+      const by = Object.fromEntries(b.map((x) => [x.id, x.text]))
+      check(`수금 카드4 ${w} ${lang.toUpperCase()}: 카드마다 수금 상태 표시(잘림 없음), i01 ${P.partial}·i03 ${P.unpaid}·i04 ${P.paid}, 가로 넘침 없음`, b.length > 0 && b.every((x) => x.ok) && by.i01 === P.partial && by.i03 === P.unpaid && by.i04 === P.paid && noOverflow(o), { b, o: noOverflow(o) ? o : { ...o, offenders: await evaluate('offenders()') } })
+    }
+  }
+  await viewport(1440, 900)
+  await openWith(CFIX)
+  const pc = await evaluate(`({ i01: [...document.querySelectorAll('[data-row-id="i01"] [data-col=payment]')].find(vis)?.textContent.trim() ?? null, cols: [...scope().querySelectorAll('table')].find(vis)?.querySelectorAll('thead th').length, o: overflow() })`)
+  check('수금 카드4 1440: 표에 수금 상태 표시(i01 Dibayar sebagian), 9열 유지, 넘침 없음', pc.i01 === C4.id.pay.partial && pc.cols === 9 && noOverflow(pc.o), pc)
+  await openWith(CFIX, '', 'id', PERSONAS.user)
+  // 수금 상태는 금액과 같은 가림 정책을 따른다 — 금액이 가려지면(MASK_USER_ROLE 켬) '••••', 아니면 상태 그대로
+  const um = await evaluate(`(() => { const row = [...document.querySelectorAll('[data-row-id="i01"]')].find(vis); return { pay: [...(row?.querySelectorAll('[data-col=payment]') ?? [])].find(vis)?.textContent.trim() ?? null, amountMasked: (row?.textContent ?? '').includes('Rp ••••••') }; })()`)
+  check('수금 카드4 user(조회 전용): 수금 상태는 금액과 같은 가림 정책(금액 가림 → ••••, 아니면 상태 표시)', um.amountMasked ? um.pay === '••••' : um.pay === C4.id.pay.partial, um)
+}
+
+async function seedRows() {
+  await viewport(1440, 900)
+  await openWith({ customers: [], installations: [], budgetEntries: [] })
+  await evaluate(`visibleButtons((b) => b.textContent.trim() === 'Isi data awal dari laporan')[0]?.click(), true`)
+  await waitFor(`!!document.querySelector('[role=dialog]')`)
+  await evaluate(`[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === 'Isi data awal dari laporan')?.click(), true`)
+  await waitFor(`JSON.parse(localStorage.getItem('mobilpress-data-v1') ?? '{}').installations?.length === 3`, 8000)
+  await sleep(500)
+  const rows = await evaluate(`JSON.parse(localStorage.getItem('mobilpress-data-v1')).installations.map((r) => ({ d: r.workDate, s: r.serviceFee, m: r.mobilizationFee, rate: r.discountRate, rec: r.receivedAmount, col: r.collectedAmount, st: r.paymentStatus })).sort((a, b) => a.d.localeCompare(b.d))`)
+  const wantRows = [['2026-06-29', 1100000, 100000, 250000], ['2026-07-01', 2400000, 150000, 1350000], ['2026-07-06', 700000, 150000, 500000]]
+  check('수금 카드4 시드 3행: 서비스비·출장비·할인율 50·수령액(250,000 / 1,350,000 / 500,000) 그대로, 수금 완료·수금액 = 수령액', rows.length === 3 && wantRows.every(([d, s, m, rec], k) => rows[k].d === d && rows[k].s === s && rows[k].m === m && rows[k].rate === 50 && rows[k].rec === rec && rows[k].col === rec && rows[k].st === 'paid'), rows)
+  await send('Page.navigate', { url: BASE + '?tab=revenue&sub=month' })
+  await waitFor(`!!document.querySelector('main table tbody tr')`, 8000)
+  await sleep(400)
+  const net = await evaluate(`[...scope().querySelectorAll('tbody tr')].filter(vis).map((r) => r.textContent.replace(/\\s+/g, ' ').trim())`)
+  check('수금 카드4 시드 3행: 월별 할인후 서비스비용 2026-07 = 1,550,000 · 2026-06 = 550,000 (할인율 50 은 새 식과 같음)', net.some((t) => t.includes('2026-07') && t.includes(idr(1550000))) && net.some((t) => t.includes('2026-06') && t.includes(idr(550000))), net)
+  // 1행(수동 조정 250,000)은 열어도 자동 계산(650,000)으로 바뀌지 않음
+  await send('Page.navigate', { url: BASE })
+  await waitFor(`!!document.querySelector('main [data-row-id]')`, 8000)
+  await sleep(300)
+  const id1 = await evaluate(`JSON.parse(localStorage.getItem('mobilpress-data-v1')).installations.find((r) => r.workDate === '2026-06-29').id`)
+  await evaluate(`[...document.querySelectorAll('[data-row-id="${id1}"] button')].find(vis)?.click(), true`)
+  await waitFor(`!!document.querySelector('[role=dialog] #receivedAmount')`)
+  const r1 = await fieldDigits('#receivedAmount')
+  await pressEscape()
+  check('수금 카드4 시드 1행: 수동 조정 수령액 250,000 유지(자동 650,000 로 바꾸지 않음)', r1 === 250000, r1)
 }
 
 async function run() {
@@ -1075,6 +1356,12 @@ async function run() {
   await roleApiMatrix()
   await roleUiMatrix()
   await memberBranchUi()
+  // 수금·할인율·취소 제외 (카드 mp-smg-04)
+  await discountFormula()
+  await collectionForm()
+  await cancelledTotals()
+  await paymentBadges()
+  await seedRows()
   staticChecks()
 
   check('loopback 외 요청 없음', foreignRequests.length === 0, foreignRequests)

@@ -4,7 +4,8 @@ import { ChevronsUpDown, ClipboardList, EyeOff, FileText, Loader2, LogOut, Penci
 import { toast } from 'vue-sonner'
 import BaseModal from '@/components/BaseModal.vue'
 import { useMobilPressStore } from '@/stores/mobilPress'
-import { authEnabled, canDelete, canEdit, canViewReport, currentUser, isAdmin, logout, maskSensitive, role } from '@/lib/auth-state'
+import { authEnabled, canDelete, canEdit, canViewReport, currentUser, isAdmin, isBranchScoped, logout, maskSensitive, role } from '@/lib/auth-state'
+import { countsInTotals } from '@/lib/api-helpers'
 import { deleteReport } from '@/lib/drive-report'
 import { formatDate, formatNumber, productLines } from '@/lib/format'
 import { MASKED, maskedIDR, maskedName, maskedPercent } from '@/lib/mask'
@@ -69,8 +70,8 @@ const pickFilter = (key: string, allowed: string[]) => {
   const v = activeTab.value === 'installations' ? (urlParams.get(key) ?? '') : ''
   return allowed.includes(v) ? v : ''
 }
-// 지점 필터는 admin 전용 — 다른 계정은 URL 의 branch 값도 무시합니다(서버 RLS 가 이미 지점 범위로 거름).
-store.branchFilter = isAdmin.value ? pickFilter('branch', BRANCH_FILTER_VALUES) : ''
+// 지점 필터는 지점 미지정 계정 모두(admin·지점 미지정 staff·user) — 지점 계정은 URL 의 branch 값도 무시합니다(서버 RLS 가 이미 지점 범위로 거름).
+store.branchFilter = isBranchScoped.value ? '' : pickFilter('branch', BRANCH_FILTER_VALUES)
 store.vehicleFilter = pickFilter('vehicle', VEHICLE_FILTER_VALUES)
 
 // 검색창이 없는 탭으로 옮기면 검색어를 비웁니다(보이지 않는 필터가 남지 않도록).
@@ -209,20 +210,38 @@ const customerTotal = computed(() =>
   ),
 )
 
-// 장착 실적 표 하단 합계 — 검색 필터가 적용된 전체 결과 기준(현재 페이지만이 아님)
+// 장착 실적 표 하단 합계 — 검색 필터가 적용된 전체 결과 기준(현재 페이지만이 아님).
+// 취소 건은 목록에는 남기고 합계에서는 뺍니다(counted = 합계 대상 건수).
 const installationsTotal = computed(() => {
   let qty = 0
   let serviceFee = 0
   let mobilizationFee = 0
   let received = 0
+  let counted = 0
   for (const item of store.filteredInstallations) {
+    if (!countsInTotals(item)) continue
+    counted += 1
     qty += item.qty
     serviceFee += Number(item.serviceFee) || 0
     mobilizationFee += Number(item.mobilizationFee) || 0
     received += item.receivedAmount
   }
-  return { qty, serviceFee, mobilizationFee, received }
+  return { qty, serviceFee, mobilizationFee, received, counted }
 })
+// 취소 건이 목록에 있을 때만 '목록 N건 · 합계 대상 M건 (취소 C건 제외)' 줄을 보입니다.
+const installationsCountSplit = computed(() => {
+  const n = store.filteredInstallations.length
+  const m = installationsTotal.value.counted
+  return n === m ? '' : t('list.countSplit', { n: String(n), m: String(m), c: String(n - m) })
+})
+const PAY_BADGE: Record<string, string> = {
+  unpaid: 'asm-badge--danger',
+  partial: 'asm-badge--warning',
+  paid: 'asm-badge--success',
+  waived: 'asm-badge--neutral',
+}
+const payBadgeClass = (item: Installation) => (maskSensitive.value ? 'asm-badge--neutral' : (PAY_BADGE[item.paymentStatus] ?? 'asm-badge--neutral'))
+const payLabel = (item: Installation) => (maskSensitive.value ? MASKED : t(`pay.${item.paymentStatus}`))
 
 // 지점·거점·차량 한 줄 표시 — 지점이 없으면 '미배정'
 const unitLabel = (item: Installation) => unitText(item) ?? t('unit.unassigned')
@@ -748,7 +767,7 @@ onMounted(() => {
           :aria-label="`${t('kpi.label')} — ${kpiScope}`"
           class="mb-5 grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-border lg:grid-cols-4"
         >
-          <div v-for="kpi in kpis" :key="kpi.key" class="min-h-18 bg-card px-4 py-3">
+          <div v-for="kpi in kpis" :key="kpi.key" :data-kpi="kpi.key" class="min-h-18 bg-card px-4 py-3">
             <dt class="text-xs font-medium text-muted-foreground">{{ kpi.label }}</dt>
             <dd class="mt-1 flex flex-wrap items-baseline gap-x-2">
               <span class="text-lg font-bold tabular-nums" :class="kpi.accent ? 'text-primary' : 'text-foreground'">{{ kpi.value }}</span>
@@ -820,7 +839,7 @@ onMounted(() => {
 
         <!-- 지점·차량 필터 (장착 실적) — 모바일은 터치 영역 44px, sm 이상은 툴바와 같은 36px -->
         <div v-if="activeTab === 'installations' && !store.loadError" class="-mt-2 mb-5 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-4">
-          <div v-if="isAdmin" class="min-w-0 sm:flex sm:items-center sm:gap-2">
+          <div v-if="!isBranchScoped" class="min-w-0 sm:flex sm:items-center sm:gap-2">
             <label for="filter-branch" class="mb-1 block text-xs font-medium text-muted-foreground sm:mb-0">{{ t('unit.branch') }}</label>
             <select id="filter-branch" v-model="store.branchFilter" :class="filterSelectClass">
               <option value="">{{ t('unit.allBranches') }}</option>
@@ -908,6 +927,10 @@ onMounted(() => {
                       <span class="sr-only">{{ canEdit ? t('installations.rowHint') : t('installations.rowHintView') }}</span>
                     </button>
                     <p data-col="unit" class="mt-0.5 text-xs text-muted-foreground wrap-anywhere">{{ unitLabel(item) }}</p>
+                    <p v-if="item.status === 'cancelled' || item.paymentStatus" class="mt-1 flex flex-wrap gap-1">
+                      <span v-if="item.status === 'cancelled'" data-col="status" class="asm-badge asm-badge--danger">{{ t('list.cancelledBadge') }}</span>
+                      <span v-if="item.paymentStatus" data-col="payment" class="asm-badge" :class="payBadgeClass(item)">{{ payLabel(item) }}</span>
+                    </p>
                   </div>
                   <div class="-mr-1.5 flex shrink-0 gap-1">
                     <button
@@ -952,13 +975,14 @@ onMounted(() => {
                   </div>
                   <div class="ml-auto text-right">
                     <dt class="text-xs text-muted-foreground">{{ t('th.received') }}</dt>
-                    <dd class="whitespace-nowrap text-sm font-bold tabular-nums text-foreground">{{ maskedIDR(item.receivedAmount) }}</dd>
+                    <dd class="whitespace-nowrap text-sm font-bold tabular-nums" :class="item.status === 'cancelled' ? 'text-muted-foreground line-through' : 'text-foreground'">{{ maskedIDR(item.receivedAmount) }}</dd>
                   </div>
                 </dl>
               </li>
             </ul>
             <div v-if="store.filteredInstallations.length" class="border-t border-border bg-primary-soft px-4 py-3 text-primary">
               <p class="text-sm font-bold">{{ installationsTotalLabel }}</p>
+              <p v-if="installationsCountSplit" data-total="count" class="mt-0.5 text-xs font-medium wrap-anywhere">{{ installationsCountSplit }}</p>
               <dl class="mt-1 flex flex-wrap items-end justify-between gap-x-4 gap-y-1 font-bold">
                 <div>
                   <dt class="text-xs font-medium">{{ t('th.qty') }}</dt>
@@ -1008,6 +1032,7 @@ onMounted(() => {
                 <td class="whitespace-nowrap px-4 py-3 text-foreground">
                   {{ formatDate(item.workDate) }}
                   <span data-col="unit" class="block text-xs text-muted-foreground">{{ unitLabel(item) }}</span>
+                  <span v-if="item.status === 'cancelled'" data-col="status" class="asm-badge asm-badge--danger mt-1">{{ t('list.cancelledBadge') }}</span>
                 </td>
                 <td class="px-4 py-3">
                   <!-- 행 열기는 실제 버튼으로만 — 행 전체 클릭을 없애 셀 텍스트를 드래그·복사할 수 있습니다 -->
@@ -1031,7 +1056,10 @@ onMounted(() => {
                 <td class="px-4 py-3 whitespace-nowrap text-right tabular-nums text-muted-foreground">{{ maskedIDR(item.serviceFee) }}</td>
                 <td class="px-4 py-3 whitespace-nowrap text-right tabular-nums text-foreground">{{ maskedPercent(item.discountRate) }}</td>
                 <td class="px-4 py-3 whitespace-nowrap text-right tabular-nums text-foreground">{{ maskedIDR(item.mobilizationFee) }}</td>
-                <td class="px-4 py-3 whitespace-nowrap text-right font-bold tabular-nums text-foreground">{{ maskedIDR(item.receivedAmount) }}</td>
+                <td class="px-4 py-3 whitespace-nowrap text-right font-bold tabular-nums text-foreground">
+                  <span :class="item.status === 'cancelled' ? 'text-muted-foreground line-through' : ''">{{ maskedIDR(item.receivedAmount) }}</span>
+                  <span v-if="item.paymentStatus" class="mt-1 flex justify-end"><span data-col="payment" class="asm-badge font-medium" :class="payBadgeClass(item)">{{ payLabel(item) }}</span></span>
+                </td>
                 <td class="asm-sticky-end px-4 py-3">
                   <div class="-my-1 flex justify-end gap-1">
                     <template v-if="canViewReport && reportFilesOf(item).length">
@@ -1077,6 +1105,7 @@ onMounted(() => {
               <tr>
                 <td class="px-4 py-3" colspan="3">
                   {{ installationsTotalLabel }}
+                  <span v-if="installationsCountSplit" data-total="count" class="block text-xs font-medium">{{ installationsCountSplit }}</span>
                 </td>
                 <td class="px-4 py-3 whitespace-nowrap text-right tabular-nums">{{ formatNumber(installationsTotal.qty) }} pcs</td>
                 <td class="px-4 py-3 whitespace-nowrap text-right tabular-nums"><span class="text-muted-foreground">{{ maskedIDR(installationsTotal.serviceFee, true) }}</span></td>

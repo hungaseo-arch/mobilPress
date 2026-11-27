@@ -47,6 +47,11 @@ export const emptyInstallation: InstallationForm = {
   mobilizationFee: 0,
   discountRate: 50,
   receivedAmount: 0,
+  // 수금 — 새 실적은 미수·수금액 0 에서 시작
+  collectedAmount: 0,
+  collectedDate: '',
+  paymentStatus: 'unpaid',
+  adjustReason: '',
 }
 
 // 예산 집행 항목 기본값 — BudgetFormModal 의 신규 입력 초기값.

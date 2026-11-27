@@ -10,7 +10,8 @@ import { mapsUrl, workersFor } from '@/lib/format'
 import { activeVehicles, findBranch, findVehicle, workBranches, workSites } from '@/lib/branches'
 import { MASKED, maskedName, maskedValue } from '@/lib/mask'
 import { lang, t } from '@/lib/i18n'
-import type { Installation, InstallationForm } from '@/lib/types'
+import { autoReceivedAmount, isValidDiscountRate } from '@/lib/api-helpers'
+import { PAYMENT_STATUSES, type Installation, type InstallationForm, type PaymentStatus } from '@/lib/types'
 
 const props = defineProps<{
   editing: Installation | null
@@ -60,6 +61,11 @@ const form = reactive<InstallationForm>(
         mobilizationFee: props.editing.mobilizationFee,
         discountRate: props.editing.discountRate,
         receivedAmount: props.editing.receivedAmount,
+        // 수금 열 도입 전 행(필드 없음)은 백필 SQL 과 같은 값 — 수금 완료, 수금액 = 수령액
+        collectedAmount: props.editing.collectedAmount ?? props.editing.receivedAmount,
+        collectedDate: props.editing.collectedDate ?? '',
+        paymentStatus: props.editing.paymentStatus ?? 'paid',
+        adjustReason: props.editing.adjustReason ?? '',
       }
     : {
         ...emptyInstallation,
@@ -93,7 +99,7 @@ function handleClose() {
 // 금액 입력: 천단위 콤마 표시용 텍스트 모델 (저장은 숫자).
 // 조회 전용 계정에는 가린 값을 보여줍니다 — 마스킹 대상은 항상 readonly(fieldset disabled)라
 // set 이 호출될 일이 없지만, 만일을 대비해 쓰기도 막습니다.
-function moneyModel(key: 'tirePrice' | 'serviceFee' | 'mobilizationFee' | 'receivedAmount') {
+function moneyModel(key: 'tirePrice' | 'serviceFee' | 'mobilizationFee' | 'receivedAmount' | 'collectedAmount') {
   return computed({
     get: () => (maskSensitive.value ? MASKED : form[key] ? Number(form[key]).toLocaleString('en-US') : ''),
     set: (value: string) => {
@@ -106,13 +112,12 @@ function moneyModel(key: 'tirePrice' | 'serviceFee' | 'mobilizationFee' | 'recei
 const tirePriceText = moneyModel('tirePrice')
 const serviceFeeText = moneyModel('serviceFee')
 const mobilizationFeeText = moneyModel('mobilizationFee')
+const collectedAmountText = moneyModel('collectedAmount')
 
-// 수령액 자동 계산: 서비스 비용 × 할인율(%) + 출장비.
+// 수령 예정액(청구액) 자동 계산: 서비스 비용 × (100 − 할인율)/100 + 출장비 (api-helpers 와 같은 식).
 // 사용자가 직접 수정하면 자동 계산을 멈추고(수동 override), '자동 계산' 버튼으로 되돌립니다.
-const autoReceived = computed(
-  () => Math.round((Number(form.serviceFee) || 0) * ((Number(form.discountRate) || 0) / 100)) + (Number(form.mobilizationFee) || 0),
-)
-// 신규 등록은 자동, 기존 값이 공식과 다르면(수동 조정분) 수동 모드로 시작
+const autoReceived = computed(() => autoReceivedAmount(form))
+// 신규 등록은 자동, 기존 값이 공식과 다르면(수동 조정분·옛 식으로 계산된 값) 수동 모드로 시작 — 저장된 수령액을 바꾸지 않습니다.
 const receivedManual = ref(Boolean(props.editing) && props.editing!.receivedAmount !== autoReceived.value)
 
 watch([() => form.serviceFee, () => form.discountRate, () => form.mobilizationFee], () => {
@@ -132,6 +137,30 @@ function resetReceivedAuto() {
   receivedManual.value = false
   form.receivedAmount = autoReceived.value
 }
+
+// 수금 — 차이(수금액 − 청구액)는 자동 계산, 상태는 금액이 바뀔 때 자동으로 맞춥니다(면제는 사용자가 고른 그대로 유지).
+const collectDiff = computed(() => (Number(form.collectedAmount) || 0) - (Number(form.receivedAmount) || 0))
+const collectDiffText = computed(() => {
+  if (maskSensitive.value) return MASKED
+  const d = collectDiff.value
+  return `${d > 0 ? '+' : d < 0 ? '−' : ''}Rp ${Math.abs(d).toLocaleString('en-US')}`
+})
+function autoPaymentStatus(): PaymentStatus {
+  const collected = Number(form.collectedAmount) || 0
+  if (collected <= 0) return 'unpaid'
+  return collected < (Number(form.receivedAmount) || 0) ? 'partial' : 'paid'
+}
+watch([() => form.collectedAmount, () => form.receivedAmount], () => {
+  if (form.paymentStatus !== 'waived') form.paymentStatus = autoPaymentStatus()
+})
+// 미수(아직 받지 않음)는 차이가 당연하므로 사유를 요구하지 않습니다. 그 밖에 차이가 있으면 사유 필수.
+const reasonNeeded = computed(() => collectDiff.value !== 0 && form.paymentStatus !== 'unpaid')
+const reasonError = ref(false)
+watch([() => form.adjustReason, reasonNeeded], () => {
+  if (!reasonNeeded.value || form.adjustReason.trim()) reasonError.value = false
+})
+const discountError = ref(false)
+watch(() => form.discountRate, () => { discountError.value = false })
 
 // 시리얼 번호: 수량(qty)과 동일한 개수의 개별 입력란으로 관리.
 // 저장 시에는 기존과 같은 쉼표 연결 문자열로 합칩니다.
@@ -180,10 +209,17 @@ const locationUrlText = computed({
     if (!maskSensitive.value) form.locationUrl = value
   },
 })
+const adjustReasonText = computed({
+  get: () => maskedValue(form.adjustReason),
+  set: (value: string) => {
+    if (!maskSensitive.value) form.adjustReason = value
+  },
+})
 const discountRateText = computed({
   get: () => (maskSensitive.value ? MASKED : String(form.discountRate ?? 0)),
   set: (value: string) => {
-    if (!maskSensitive.value) form.discountRate = Number(value) || 0
+    // 원값을 그대로 담고(0~100 정수 검사는 저장 시), 빈칸은 0
+    if (!maskSensitive.value) form.discountRate = String(value).trim() === '' ? 0 : Number(value)
   },
 })
 
@@ -289,6 +325,14 @@ function onSubmit() {
     branchError.value = true
     return
   }
+  if (!isValidDiscountRate(form.discountRate)) {
+    discountError.value = true
+    return
+  }
+  if (reasonNeeded.value && !form.adjustReason.trim()) {
+    reasonError.value = true
+    return
+  }
   emit('submit', {
     ...form,
     worker: selectedWorkers.value.map((v) => v.trim()).filter(Boolean).join(', '),
@@ -299,6 +343,10 @@ function onSubmit() {
     mobilizationFee: Number(form.mobilizationFee) || 0,
     discountRate: Number(form.discountRate) || 0,
     receivedAmount: Number(form.receivedAmount) || 0,
+    collectedAmount: Number(form.collectedAmount) || 0,
+    collectedDate: form.collectedDate || '',
+    paymentStatus: PAYMENT_STATUSES.includes(form.paymentStatus) ? form.paymentStatus : 'unpaid',
+    adjustReason: form.adjustReason.trim(),
   })
 }
 
@@ -505,10 +553,16 @@ const labelClass = 'mb-1.5 block text-xs font-medium text-muted-foreground'
             id="discountRate"
             v-model="discountRateText"
             :type="maskSensitive ? 'text' : 'number'"
-            min="0"
-            max="100"
+            inputmode="numeric"
+            step="any"
             :class="inputClass"
+            :aria-invalid="discountError"
+            aria-describedby="discountRate-msg"
           />
+          <div id="discountRate-msg">
+            <p v-if="discountError" role="alert" class="mt-1 text-xs font-medium text-destructive">{{ t('form.discountRange') }}</p>
+            <p v-else class="mt-1 text-xs text-muted-foreground">{{ t('form.discountHint') }}</p>
+          </div>
         </div>
         <div>
           <div class="flex items-center justify-between">
@@ -524,6 +578,49 @@ const labelClass = 'mb-1.5 block text-xs font-medium text-muted-foreground'
             <span v-else class="text-xs text-muted-foreground">{{ t('form.autoCalcOn') }}</span>
           </div>
           <input id="receivedAmount" v-model="receivedAmountText" type="text" inputmode="numeric" :class="inputClass" />
+        </div>
+        <!-- 수금 (카드 mp-smg-04) — 청구·수령 예정액(위) 대비 실제 수금액, 차이는 자동 -->
+        <div>
+          <label :class="labelClass" for="collectedAmount">{{ t('form.collectedAmount') }}</label>
+          <input id="collectedAmount" v-model="collectedAmountText" type="text" inputmode="numeric" :class="inputClass" />
+        </div>
+        <div>
+          <label :class="labelClass" for="collectedDate">{{ t('form.collectedDate') }}</label>
+          <input id="collectedDate" v-model="form.collectedDate" type="date" :class="inputClass" />
+        </div>
+        <div>
+          <span :class="labelClass">{{ t('form.collectDiff') }}</span>
+          <p
+            data-field="collect-diff"
+            :data-diff="maskSensitive ? undefined : collectDiff"
+            aria-live="polite"
+            class="rounded-md border border-dashed border-border px-3 py-2 text-sm font-bold tabular-nums"
+            :class="collectDiff === 0 || maskSensitive ? 'text-foreground' : 'text-destructive'"
+          >
+            {{ collectDiffText }}
+          </p>
+        </div>
+        <div>
+          <label :class="labelClass" for="paymentStatus">{{ t('form.paymentStatus') }}</label>
+          <select id="paymentStatus" v-model="form.paymentStatus" :class="inputClass">
+            <option v-for="s in PAYMENT_STATUSES" :key="s" :value="s">{{ maskSensitive ? MASKED : t(`pay.${s}`) }}</option>
+          </select>
+        </div>
+        <div class="sm:col-span-2">
+          <label :class="labelClass" for="adjustReason">{{ t('form.adjustReason') }}</label>
+          <input
+            id="adjustReason"
+            v-model="adjustReasonText"
+            type="text"
+            :class="inputClass"
+            :aria-invalid="reasonError"
+            :aria-required="reasonNeeded"
+            aria-describedby="adjustReason-msg"
+          />
+          <div id="adjustReason-msg">
+            <p v-if="reasonError" role="alert" class="mt-1 text-xs font-medium text-destructive">{{ t('form.adjustReasonRequired') }}</p>
+            <p v-else class="mt-1 text-xs text-muted-foreground">{{ t('form.adjustReasonHint') }}</p>
+          </div>
         </div>
         <div class="sm:col-span-2">
           <label :class="labelClass" for="note">{{ t('form.note') }}</label>

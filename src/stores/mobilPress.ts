@@ -2,8 +2,8 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { apiFetch } from '@/lib/api'
-import { netServiceFee } from '@/lib/api-helpers'
-import { currentUser, isAdmin, maskSensitive } from '@/lib/auth-state'
+import { countsInTotals, netServiceFee } from '@/lib/api-helpers'
+import { currentUser, isBranchScoped, maskSensitive } from '@/lib/auth-state'
 import { parseApi } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { inRange, periodRange, previousRange, type Period } from '@/lib/period'
@@ -62,8 +62,9 @@ export const useMobilPressStore = defineStore('mobilPress', () => {
     return range ? installations.value.filter((i: Installation) => inRange(i.workDate, range)) : installations.value
   })
 
-  // KPI — 선택 기간 합계와 직전 동기간 합계(기간이 '전체'이면 비교 없음)
-  function tally(list: Installation[]) {
+  // KPI — 선택 기간 합계와 직전 동기간 합계(기간이 '전체'이면 비교 없음). 취소 건은 합계에서 뺍니다.
+  function tally(all: Installation[]) {
+    const list = all.filter(countsInTotals)
     return {
       jobs: list.length,
       qty: list.reduce((sum, i) => sum + (Number(i.qty) || 0), 0),
@@ -82,8 +83,9 @@ export const useMobilPressStore = defineStore('mobilPress', () => {
   const vehicleFilter = ref('')
   const matchCode = (value: string | undefined, filter: string) =>
     !filter || (filter === UNASSIGNED ? !value : value === filter)
-  // 지점 필터는 admin 전용(카드 mp-smg-03) — 다른 계정은 서버(RLS)가 이미 지점 범위로 걸러 준 행을 그대로 봅니다.
-  const activeBranchFilter = computed(() => (isAdmin.value ? branchFilter.value : ''))
+  // 지점 필터는 지점 미지정 계정 모두(admin·지점 미지정 staff·user, 카드 mp-smg-04) — 지점 계정은
+  // 서버(RLS)가 이미 자기 지점 행만 돌려주므로 필터를 쓰지 않습니다.
+  const activeBranchFilter = computed(() => (isBranchScoped.value ? '' : branchFilter.value))
   const unitInstallations = computed(() =>
     activeBranchFilter.value || vehicleFilter.value
       ? periodInstallations.value.filter(
@@ -109,10 +111,12 @@ export const useMobilPressStore = defineStore('mobilPress', () => {
   })
 
   // 지점별·차량별 집계 — 지금 목록(기간·지점·차량·검색 반영)을 나눈 것이라 각 묶음의 합 = 목록 합계.
+  // 취소 건은 목록 합계에서 빠지므로 집계에서도 뺍니다.
   // 마스터 순서대로, 건이 있는 묶음만, 값이 없거나 마스터에 없는 코드는 UNASSIGNED 묶음(맨 뒤)으로 모읍니다.
   function breakdown(key: 'branchCode' | 'vehicleCode', order: readonly string[]) {
     const map = new Map<string, { key: string; count: number; qty: number; received: number }>()
     for (const i of filteredInstallations.value) {
+      if (!countsInTotals(i)) continue
       const raw = i[key]
       const k = raw && order.includes(raw) ? raw : UNASSIGNED
       const prev = map.get(k) ?? { key: k, count: 0, qty: 0, received: 0 }
@@ -130,6 +134,7 @@ export const useMobilPressStore = defineStore('mobilPress', () => {
   const revenueByCustomer = computed(() => {
     const result = new Map<string, { qty: number; tirePrice: number; revenue: number }>()
     periodInstallations.value.forEach((item: Installation) => {
+      if (!countsInTotals(item)) return
       const prev = result.get(item.customerName) ?? { qty: 0, tirePrice: 0, revenue: 0 }
       result.set(item.customerName, {
         qty: prev.qty + item.qty,
@@ -165,7 +170,7 @@ export const useMobilPressStore = defineStore('mobilPress', () => {
     >()
     installations.value.forEach((item: Installation) => {
       const month = (item.workDate ?? '').slice(0, 7)
-      if (!month) return
+      if (!month || !countsInTotals(item)) return
       const prev = result.get(month) ?? { count: 0, qty: 0, tirePrice: 0, netServiceFee: 0, mobFee: 0, revenue: 0 }
       result.set(month, {
         count: prev.count + 1,

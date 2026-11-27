@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import BaseModal from '@/components/BaseModal.vue'
 import { formatDate, formatNumber, productLines } from '@/lib/format'
 import { maskedIDR, maskedName } from '@/lib/mask'
+import { countsInTotals } from '@/lib/api-helpers'
 import { t } from '@/lib/i18n'
 import type { Installation } from '@/lib/types'
 
@@ -19,9 +20,18 @@ const history = computed(() =>
     .sort((a, b) => b.workDate.localeCompare(a.workDate)),
 )
 
+// 취소 건은 목록에 남기고 합계에서만 뺍니다(카드 mp-smg-04).
+const counted = computed(() => history.value.filter(countsInTotals))
+const footLabel = computed(() => {
+  const n = history.value.length
+  const m = counted.value.length
+  return n === m
+    ? `${t('revenue.total')} (${n} ${t('unit.items')})`
+    : `${t('revenue.total')} · ${t('list.countSplit', { n: String(n), m: String(m), c: String(n - m) })}`
+})
 const totals = computed(() => ({
-  qty: history.value.reduce((sum, i) => sum + i.qty, 0),
-  received: history.value.reduce((sum, i) => sum + i.receivedAmount, 0),
+  qty: counted.value.reduce((sum, i) => sum + i.qty, 0),
+  received: counted.value.reduce((sum, i) => sum + i.receivedAmount, 0),
 }))
 </script>
 
@@ -47,7 +57,10 @@ const totals = computed(() => ({
             v-for="item in history"
             :key="item.id"
             class="align-top">
-            <td class="whitespace-nowrap px-3 py-2.5 text-foreground">{{ formatDate(item.workDate) }}</td>
+            <td class="whitespace-nowrap px-3 py-2.5 text-foreground">
+              {{ formatDate(item.workDate) }}
+              <span v-if="item.status === 'cancelled'" data-col="status" class="asm-badge asm-badge--danger mt-1 block w-fit">{{ t('list.cancelledBadge') }}</span>
+            </td>
             <td class="px-3 py-2.5 font-bold text-foreground">{{ maskedName(item.customerName) }}</td>
             <td class="px-3 py-2.5 text-muted-foreground">{{ item.distributor ? maskedName(item.distributor) : '-' }}</td>
             <td class="px-3 py-2.5 text-muted-foreground">
@@ -61,7 +74,7 @@ const totals = computed(() => ({
           <!-- 합계 행 배경·글자색은 .asm-table 규격(가이드 6-2)이 정한다 -->
           <tr>
             <td class="px-3 py-2.5" colspan="4">
-              {{ t('revenue.total') }} ({{ history.length }} {{ t('unit.items') }})
+              {{ footLabel }}
             </td>
             <td class="px-3 py-2.5 whitespace-nowrap text-right tabular-nums">{{ formatNumber(totals.qty) }} pcs</td>
             <td class="px-3 py-2.5 whitespace-nowrap text-right tabular-nums">{{ maskedIDR(totals.received) }}</td>

@@ -26,22 +26,22 @@ where not exists (
 
 -- ── 장착 실적 ─────────────────────────────────
 insert into public.installations
-  (work_date, distributor, customer_name, product, rim_size, qty, serial_numbers, work_time, status, note, service_fee, mobilization_fee, discount_rate, received_amount, branch_code, site_code, owner_id)
+  (work_date, distributor, customer_name, product, rim_size, qty, serial_numbers, work_time, status, note, service_fee, mobilization_fee, discount_rate, received_amount, collected_amount, payment_status, branch_code, site_code, owner_id)
 select * from (values
   (date '2026-06-29', 'PT. Total Tire Bank', 'PT. Seungbin Textile Raja',
    'ASC 6.00-9 S2000 / ASC 7.00-12 S2000', '9 / 12', 4, '-', '13.30–16.30', 'completed',
    'Masalah alat — ketebalan kunci soket mengganggu. Diperbaiki dengan membeli kunci shock baru.',
-   1100000::bigint, 100000::bigint, 50, 250000::bigint, 'JBD', 'KRG', 'console'),
+   1100000::bigint, 100000::bigint, 50, 250000::bigint, 250000::bigint, 'paid', 'JBD', 'KRG', 'console'),
   (date '2026-07-01', 'PT. Total Tire Bank', 'PT. Hankook Tire Indonesia',
    'ASC 28*9-15 S2000', '15', 6,
    'AJ220626269, AJ230626138, AJ230626263, AJ230626148, AJ230626149, AJ240626033',
    '11.00–14.54', 'completed', 'Durasi kerja berbeda tergantung kondisi velg.',
-   2400000::bigint, 150000::bigint, 50, 1350000::bigint, 'JBD', 'KRG', 'console'),
+   2400000::bigint, 150000::bigint, 50, 1350000::bigint, 1350000::bigint, 'paid', 'JBD', 'KRG', 'console'),
   (date '2026-07-06', 'PT. Total Tire Bank', 'PT. Hankook Tire Indonesia',
    'ASC 6.50-10 S2000', '10', 2, 'AJ150526108, AJ180526201', '13.30–14.30', 'completed',
    'Ban sudah terlepas dari unit dan velg.',
-   700000::bigint, 150000::bigint, 50, 500000::bigint, 'JBD', 'KRG', 'console')
-) as v(work_date, distributor, customer_name, product, rim_size, qty, serial_numbers, work_time, status, note, service_fee, mobilization_fee, discount_rate, received_amount, branch_code, site_code, owner_id)
+   700000::bigint, 150000::bigint, 50, 500000::bigint, 500000::bigint, 'paid', 'JBD', 'KRG', 'console')
+) as v(work_date, distributor, customer_name, product, rim_size, qty, serial_numbers, work_time, status, note, service_fee, mobilization_fee, discount_rate, received_amount, collected_amount, payment_status, branch_code, site_code, owner_id)
 where not exists (
   select 1 from public.installations i
   where i.work_date = v.work_date and i.customer_name = v.customer_name and i.product = v.product

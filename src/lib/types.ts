@@ -24,6 +24,11 @@ export interface CustomerForm {
 
 export type InstallationStatus = 'completed' | 'pending' | 'cancelled'
 
+/** 수금 상태 — 미수 / 부분 수금 / 수금 완료 / 면제 (DB check 와 같은 4값) */
+export type PaymentStatus = 'unpaid' | 'partial' | 'paid' | 'waived'
+
+export const PAYMENT_STATUSES: PaymentStatus[] = ['unpaid', 'partial', 'paid', 'waived']
+
 export interface Installation extends InstallationForm {
   id: string
   createdAt: string
@@ -67,7 +72,15 @@ export interface InstallationForm {
   serviceFee: number
   mobilizationFee: number
   discountRate: number
+  /** 청구·수령 예정액 — 기본은 자동 계산(서비스비 × (100 − 할인율)/100 + 출장비), 수동 조정 가능 */
   receivedAmount: number
+  /** 실제 수금액 */
+  collectedAmount: number
+  /** 수금일 (없으면 빈 문자열) */
+  collectedDate: string
+  paymentStatus: PaymentStatus
+  /** 차이 사유 — 수금액 ≠ 청구액이거나 수령 예정액을 수동 조정한 이유 */
+  adjustReason: string
   /** 지점 코드 (branches.code, kind=branch) — '' 는 미배정 */
   branchCode: string
   /** 거점 코드 (branches.code, kind=site, 선택) — '' 는 없음 */

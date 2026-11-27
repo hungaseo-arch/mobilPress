@@ -59,6 +59,9 @@ const seedInstallationRows: Partial<InstallationForm>[] = [
     mobilizationFee: 100000,
     discountRate: 50,
     receivedAmount: 250000,
+    // 보고서 기준 수금 완료 — 백필 SQL 과 같은 값(수금액 = 수령액)
+    collectedAmount: 250000,
+    paymentStatus: 'paid',
   },
   {
     workDate: '2026-07-01',
@@ -80,6 +83,9 @@ const seedInstallationRows: Partial<InstallationForm>[] = [
     mobilizationFee: 150000,
     discountRate: 50,
     receivedAmount: 1350000,
+    // 보고서 기준 수금 완료 — 백필 SQL 과 같은 값(수금액 = 수령액)
+    collectedAmount: 1350000,
+    paymentStatus: 'paid',
   },
   {
     workDate: '2026-07-06',
@@ -101,6 +107,9 @@ const seedInstallationRows: Partial<InstallationForm>[] = [
     mobilizationFee: 150000,
     discountRate: 50,
     receivedAmount: 500000,
+    // 보고서 기준 수금 완료 — 백필 SQL 과 같은 값(수금액 = 수령액)
+    collectedAmount: 500000,
+    paymentStatus: 'paid',
   },
 ]
 

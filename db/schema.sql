@@ -98,7 +98,11 @@ create table if not exists public.installations (
   service_fee      bigint not null default 0,
   mobilization_fee bigint not null default 0,
   discount_rate    integer not null default 0,
-  received_amount  bigint not null default 0,
+  received_amount  bigint not null default 0,   -- 청구·수령 예정액 (자동: service_fee × (100 − discount_rate)/100 + mobilization_fee)
+  collected_amount bigint not null default 0,   -- 실제 수금액
+  collected_date   date,                        -- 수금일 (null = 미기록)
+  payment_status   text not null default 'unpaid' check (payment_status in ('unpaid', 'partial', 'paid', 'waived')),
+  adjust_reason    text not null default '',    -- 차이 사유 / 수령 예정액 수동 조정 사유
   branch_code      text references public.branches (code),   -- 지점 (null = 미배정)
   site_code        text references public.branches (code),   -- 거점 (선택)
   vehicle_code     text references public.vehicles (code),   -- 서비스 차량 (선택)
@@ -122,6 +126,11 @@ alter table public.installations add column if not exists location_url text not 
 alter table public.installations add column if not exists branch_code text references public.branches (code);
 alter table public.installations add column if not exists site_code text references public.branches (code);
 alter table public.installations add column if not exists vehicle_code text references public.vehicles (code);
+-- 수금 컬럼 추가 (재실행 안전, sql/2026-11-27_collection.sql 과 동일 — 기존 행 백필(수금 완료·수금액 = 수령액)은 그 파일에만 있음)
+alter table public.installations add column if not exists collected_amount bigint not null default 0;
+alter table public.installations add column if not exists collected_date date;
+alter table public.installations add column if not exists payment_status text not null default 'unpaid' check (payment_status in ('unpaid', 'partial', 'paid', 'waived'));
+alter table public.installations add column if not exists adjust_reason text not null default '';
 
 -- ─────────────────────────────────────────────
 -- 2b. 예산 집행 (budget_entries) — 인도네시아어 정본

@@ -145,6 +145,18 @@ interface StoredData {
   budgetEntries: BudgetEntry[]
 }
 
+// 수금 열 도입(카드 mp-smg-04) 전 저장분 — sql/2026-11-27_collection.sql 백필과 같은 값으로 채웁니다
+// (수금 완료, 수금액 = 수령액). 저장된 수령액·할인율은 그대로 둡니다.
+function withCollection(item: Installation): Installation {
+  return {
+    ...item,
+    collectedAmount: item.collectedAmount ?? item.receivedAmount ?? 0,
+    collectedDate: item.collectedDate ?? '',
+    paymentStatus: item.paymentStatus ?? 'paid',
+    adjustReason: item.adjustReason ?? '',
+  }
+}
+
 function loadStore(): StoredData {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
@@ -152,7 +164,7 @@ function loadStore(): StoredData {
       const parsed = JSON.parse(raw) as Partial<StoredData>
       return {
         customers: parsed.customers ?? [],
-        installations: parsed.installations ?? [],
+        installations: (parsed.installations ?? []).map(withCollection),
         budgetEntries: parsed.budgetEntries ?? [],
       }
     }
