@@ -8,6 +8,7 @@ import { parseApi } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { inRange, periodRange, previousRange, type Period } from '@/lib/period'
 import { SEED_COUNTS } from '@/data/seed'
+import { UNASSIGNED, activeVehicles, workBranches } from '@/lib/branches'
 import type {
   BudgetEntry,
   BudgetEntryForm,
@@ -76,12 +77,25 @@ export const useMobilPressStore = defineStore('mobilPress', () => {
     return range ? tally(installations.value.filter((i: Installation) => inRange(i.workDate, range))) : null
   })
 
+  // 지점·차량 필터 — '' 는 전체, UNASSIGNED('__none__') 는 값이 비어 있는(미배정) 건
+  const branchFilter = ref('')
+  const vehicleFilter = ref('')
+  const matchCode = (value: string | undefined, filter: string) =>
+    !filter || (filter === UNASSIGNED ? !value : value === filter)
+  const unitInstallations = computed(() =>
+    branchFilter.value || vehicleFilter.value
+      ? periodInstallations.value.filter(
+          (i: Installation) => matchCode(i.branchCode, branchFilter.value) && matchCode(i.vehicleCode, vehicleFilter.value),
+        )
+      : periodInstallations.value,
+  )
+
   const filteredInstallations = computed(() => {
     const keyword = query.value.trim().toLowerCase()
-    if (!keyword) return periodInstallations.value
+    if (!keyword) return unitInstallations.value
     // 조회 전용 계정은 고객명·요청고객을 검색 대상에서 제외합니다 — 화면에서 가린 이름을
     // 검색으로 되짚어 확인하는 우회를 막기 위함입니다(src/lib/mask.ts 참고).
-    return periodInstallations.value.filter((item: Installation) =>
+    return unitInstallations.value.filter((item: Installation) =>
       (maskSensitive.value
         ? [item.product, item.serialNumbers, item.note]
         : [item.customerName, item.product, item.distributor, item.serialNumbers, item.note]
@@ -91,6 +105,24 @@ export const useMobilPressStore = defineStore('mobilPress', () => {
         .includes(keyword),
     )
   })
+
+  // 지점별·차량별 집계 — 지금 목록(기간·지점·차량·검색 반영)을 나눈 것이라 각 묶음의 합 = 목록 합계.
+  // 마스터 순서대로, 건이 있는 묶음만, 값이 없거나 마스터에 없는 코드는 UNASSIGNED 묶음(맨 뒤)으로 모읍니다.
+  function breakdown(key: 'branchCode' | 'vehicleCode', order: readonly string[]) {
+    const map = new Map<string, { key: string; count: number; qty: number; received: number }>()
+    for (const i of filteredInstallations.value) {
+      const raw = i[key]
+      const k = raw && order.includes(raw) ? raw : UNASSIGNED
+      const prev = map.get(k) ?? { key: k, count: 0, qty: 0, received: 0 }
+      prev.count += 1
+      prev.qty += Number(i.qty) || 0
+      prev.received += Number(i.receivedAmount) || 0
+      map.set(k, prev)
+    }
+    return [...order, UNASSIGNED].flatMap((k) => map.get(k) ?? [])
+  }
+  const breakdownByBranch = computed(() => breakdown('branchCode', workBranches.map((b) => b.code)))
+  const breakdownByVehicle = computed(() => breakdown('vehicleCode', activeVehicles.map((v) => v.code)))
 
   const revenueByCustomer = computed(() => {
     const result = new Map<string, { qty: number; tirePrice: number; revenue: number }>()
@@ -386,6 +418,10 @@ export const useMobilPressStore = defineStore('mobilPress', () => {
     periodStats,
     previousStats,
     filteredInstallations,
+    branchFilter,
+    vehicleFilter,
+    breakdownByBranch,
+    breakdownByVehicle,
     lastSavedInstallationId,
     lastSaveReloaded,
     revenueByCustomer,

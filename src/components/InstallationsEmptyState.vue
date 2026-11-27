@@ -29,6 +29,16 @@ const store = useMobilPressStore()
       {{ t('period.showAll') }}
     </button>
   </template>
+  <template v-else-if="store.branchFilter || store.vehicleFilter">
+    <p>{{ t('unit.emptyFiltered') }}</p>
+    <button
+      type="button"
+      class="mt-3 inline-flex h-8 items-center rounded-md border border-primary bg-card px-3 text-sm font-medium text-primary transition-colors hover:bg-secondary"
+      @click="store.branchFilter = ''; store.vehicleFilter = ''"
+    >
+      {{ t('unit.clearFilter') }}
+    </button>
+  </template>
   <template v-else-if="store.period !== 'all' && store.installations.length">
     {{ t('period.empty') }}
     <div><button

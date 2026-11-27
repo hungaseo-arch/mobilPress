@@ -39,6 +39,8 @@ export const seedCustomers: CustomerForm[] = [
 const seedInstallationRows: Partial<InstallationForm>[] = [
   {
     workDate: '2026-06-29',
+    branchCode: 'JBD',
+    siteCode: 'KRG',
     distributor: 'PT. Total Tire Bank',
     customerName: 'PT. Seungbin Textile Raja',
     product: 'ASC 6.00-9 S2000 / ASC 7.00-12 S2000',
@@ -58,6 +60,8 @@ const seedInstallationRows: Partial<InstallationForm>[] = [
   },
   {
     workDate: '2026-07-01',
+    branchCode: 'JBD',
+    siteCode: 'KRG',
     distributor: 'PT. Total Tire Bank',
     customerName: 'PT. Hankook Tire Indonesia',
     product: 'ASC 28*9-15 S2000',
@@ -77,6 +81,8 @@ const seedInstallationRows: Partial<InstallationForm>[] = [
   },
   {
     workDate: '2026-07-06',
+    branchCode: 'JBD',
+    siteCode: 'KRG',
     distributor: 'PT. Total Tire Bank',
     customerName: 'PT. Hankook Tire Indonesia',
     product: 'ASC 6.50-10 S2000',

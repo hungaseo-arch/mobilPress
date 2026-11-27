@@ -6,9 +6,10 @@ import ReportUploadField from '@/components/ReportUploadField.vue'
 import { emptyInstallation } from '@/data/seed'
 import { deleteReport } from '@/lib/drive-report'
 import { maskSensitive } from '@/lib/auth-state'
-import { mapsUrl, operationTeam } from '@/lib/format'
+import { mapsUrl, workersFor } from '@/lib/format'
+import { activeVehicles, findVehicle, workBranches, workSites } from '@/lib/branches'
 import { MASKED, maskedName, maskedValue } from '@/lib/mask'
-import { t } from '@/lib/i18n'
+import { lang, t } from '@/lib/i18n'
 import type { Installation, InstallationForm } from '@/lib/types'
 
 const props = defineProps<{
@@ -29,6 +30,9 @@ const form = reactive<InstallationForm>(
   props.editing
     ? {
         workDate: props.editing.workDate,
+        branchCode: props.editing.branchCode ?? '',
+        siteCode: props.editing.siteCode ?? '',
+        vehicleCode: props.editing.vehicleCode ?? '',
         distributor: props.editing.distributor,
         customerName: props.editing.customerName,
         product: props.editing.product,
@@ -196,13 +200,40 @@ function captureCurrentLocation() {
   )
 }
 
-// 작업자: 운영팀(operationTeam) 체크박스로 선택. 저장은 쉼표 연결 문자열.
-// 명단에 없는 기존 값(수동 입력분)은 그대로 보존합니다.
+// 지점·거점·서비스 차량 — 차량을 고르면 그 차량의 지점·거점을 채우고,
+// 지점을 다른 곳으로 바꾸면 그 지점 차량이 아닌 선택은 해제합니다.
+const branchOptions = computed(() =>
+  workBranches.map((b) => ({ value: b.code, label: `${b.code} · ${lang.value === 'ko' ? b.nameKo : b.nameId}` })),
+)
+const siteOptions = computed(() =>
+  workSites.map((b) => ({ value: b.code, label: `${b.code} · ${lang.value === 'ko' ? b.nameKo : b.nameId}` })),
+)
+// 차량 라벨('1호차')은 한국어 데이터라 ID 화면에서는 코드와 소속 지점만 보여줍니다.
+const vehicleOptions = computed(() =>
+  activeVehicles.map((v) => ({
+    value: v.code,
+    label: lang.value === 'ko' ? `${v.code} · ${v.label} (${v.branchCode})` : `${v.code} (${v.branchCode})`,
+  })),
+)
+function onVehicleChange() {
+  const v = findVehicle(form.vehicleCode)
+  if (!v) return
+  form.branchCode = v.branchCode
+  form.siteCode = v.siteCode
+}
+function onBranchChange() {
+  const v = findVehicle(form.vehicleCode)
+  if (v && v.branchCode !== form.branchCode) form.vehicleCode = ''
+}
+
+// 작업자: 지점 운영팀(workersFor) 버튼으로 선택. 저장은 쉼표 연결 문자열.
+// 명단에 없는 기존 값(수동 입력분·다른 지점 인원)은 그대로 보존합니다.
+const operationTeam = computed(() => workersFor(form.branchCode))
 const selectedWorkers = ref<string[]>(
   form.worker.split(',').map((v) => v.trim()).filter(Boolean),
 )
 const customWorkers = computed(() =>
-  selectedWorkers.value.filter((w) => !operationTeam.includes(w as (typeof operationTeam)[number])),
+  selectedWorkers.value.filter((w) => !operationTeam.value.includes(w)),
 )
 function toggleWorker(name: string) {
   const idx = selectedWorkers.value.indexOf(name)
@@ -267,6 +298,27 @@ const labelClass = 'mb-1.5 block text-xs font-medium text-muted-foreground'
         <div>
           <label :class="labelClass" for="workDate">{{ t('form.workDate') }}</label>
           <input id="workDate" v-model="form.workDate" type="date" :class="inputClass" required />
+        </div>
+        <div>
+          <label :class="labelClass" for="branchCode">{{ t('unit.branch') }}</label>
+          <select id="branchCode" v-model="form.branchCode" :class="inputClass" @change="onBranchChange">
+            <option value="">{{ t('unit.unassigned') }}</option>
+            <option v-for="o in branchOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
+          </select>
+        </div>
+        <div>
+          <label :class="labelClass" for="vehicleCode">{{ t('unit.vehicle') }}</label>
+          <select id="vehicleCode" v-model="form.vehicleCode" :class="inputClass" @change="onVehicleChange">
+            <option value="">{{ t('unit.none') }}</option>
+            <option v-for="o in vehicleOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
+          </select>
+        </div>
+        <div>
+          <label :class="labelClass" for="siteCode">{{ t('unit.site') }}</label>
+          <select id="siteCode" v-model="form.siteCode" :class="inputClass">
+            <option value="">{{ t('unit.none') }}</option>
+            <option v-for="o in siteOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
+          </select>
         </div>
         <div>
           <label :class="labelClass" for="distributor">{{ t('form.distributor') }}</label>

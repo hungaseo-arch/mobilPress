@@ -14,6 +14,8 @@
 //   ID / KO         : 카드 라벨이 언어에 맞게 바뀌는지.
 //   320×700 · 390×844 ID/KO 메뉴 : 상단 주 메뉴 2열 격자(앞 4개 2×2 행 우선), 주 메뉴·ID/KO·실적 분석 서브탭·운영자료 하위 메뉴 각 44×44 이상,
 //                     라벨 잘림·가로 넘침 없음, 상단 높이 상한, Enter 로 상태 변경 후 포커스 유지, Tab 순서 = 화면 순서, 방향키 탭 이동.
+//   지점·차량       : 1440 표·320/390 ID/KO 카드에 지점·거점·차량 표시(미배정 포함), 지점·차량 필터(44px, 넘침 없음, URL), 지점·차량별 집계의 합 = 전체 합계,
+//                     등록 폼 선택지(JKT 제외)·차량 선택 시 지점 자동·지점 변경 시 차량 해제·저장 값, 상세 팝업 선택 상태.
 //   1440×900 메뉴   : 주 메뉴(32px)·ID/KO(28px)·실적 분석 서브탭(36px)·운영자료 하위 메뉴(32px)·헤더(56px)의 위치·크기가 1de017c 실측과 같은지.
 //
 // 실행
@@ -63,22 +65,24 @@ const inst = (id, workDate, customerName, qty, receivedAmount, extra = {}) => ({
   odometerFileId: '', odometerFileName: '', tirePrice: 0, serviceFee: receivedAmount, mobilizationFee: 0, discountRate: 0,
   createdAt: now, updatedAt: now, ...extra,
 })
+// 지점·거점·서비스 차량 — 일부 행에만 넣고, 나머지(i05·i08·i09·i11·i12)는 필드 자체가 없는 기존 행(미배정)으로 둡니다.
+const unit = (branchCode, siteCode = '', vehicleCode = '') => ({ branchCode, siteCode, vehicleCode })
 const FIXTURE = {
   customers: [customer('c1', LONG, 'Kalimantan Timur'), customer('c2', ALPHA, 'Sumatra'), customer('c3', BETA, 'Jawa')],
   installations: [
     inst('i01', '2026-11-20', LONG, 8, 1234567890, {
       distributor: 'PT Distributor Satu', reportFileId: 'fixture-file-a', reportFileName: 'laporan-a.pdf',
-      reportFileId2: 'fixture-file-b', reportFileName2: 'laporan-b.pdf',
+      reportFileId2: 'fixture-file-b', reportFileName2: 'laporan-b.pdf', ...unit('JBD', 'KRG', 'MP01'),
     }),
-    inst('i02', '2026-11-15', ALPHA, 4, 2700000),
-    inst('i03', '2026-11-03', BETA, 2, 1350000),
-    inst('i04', '2026-10-28', ALPHA, 6, 4050000),
+    inst('i02', '2026-11-15', ALPHA, 4, 2700000, unit('SRG', '', 'MP02')),
+    inst('i03', '2026-11-03', BETA, 2, 1350000, unit('SUB')),
+    inst('i04', '2026-10-28', ALPHA, 6, 4050000, unit('JBD', 'KRG')),
     inst('i05', '2026-10-21', BETA, 1, 675000),
-    inst('i06', '2026-10-14', LONG, 12, 8100000),
-    inst('i07', '2026-10-07', ALPHA, 3, 2025000),
+    inst('i06', '2026-10-14', LONG, 12, 8100000, unit('JBD', 'KRG', 'MP01')),
+    inst('i07', '2026-10-07', ALPHA, 3, 2025000, unit('SRG', '', 'MP02')),
     inst('i08', '2026-10-02', BETA, 5, 3375000),
     inst('i09', '2026-09-25', ALPHA, 2, 1350000),
-    inst('i10', '2026-09-18', LONG, 20, 13500000),
+    inst('i10', '2026-09-18', LONG, 20, 13500000, unit('JBD')),
     inst('i11', '2026-09-09', BETA, 0, 0),
     inst('i12', '2025-12-30', ALPHA, 7, 4725000),
   ],
@@ -90,6 +94,10 @@ const totalReceived = FIXTURE.installations.reduce((s, i) => s + i.receivedAmoun
 const totalQty = FIXTURE.installations.reduce((s, i) => s + i.qty, 0)
 const nov = FIXTURE.installations.filter((i) => i.workDate.startsWith('2026-11'))
 const novReceived = nov.reduce((s, i) => s + i.receivedAmount, 0)
+const srg = FIXTURE.installations.filter((i) => i.branchCode === 'SRG')
+const srgReceived = srg.reduce((s, i) => s + i.receivedAmount, 0)
+const unassignedCount = FIXTURE.installations.filter((i) => !i.branchCode).length
+const mp01Count = FIXTURE.installations.filter((i) => i.vehicleCode === 'MP01').length
 const longReceived = FIXTURE.installations.filter((i) => i.customerName === LONG).reduce((s, i) => s + i.receivedAmount, 0)
 
 // ── 최소 CDP 클라이언트 ────────────────────────────────────────
@@ -218,6 +226,13 @@ const mainNav = () => document.querySelector('header nav');
 const navBtns = () => [...(mainNav()?.querySelectorAll('button') ?? [])];
 const langBtns = () => ['Bahasa Indonesia', '한국어'].map((l) => document.querySelector('header button[aria-label="' + l + '"]'));
 const tablistOf = (label) => [...document.querySelectorAll('[role=tablist]')].find((x) => x.getAttribute('aria-label') === label);
+// 지점·차량 집계(data-breakdown-group) 행 — 라벨·건수·수량·수령액(글자에서 숫자만)과 수령액이 잘리지 않고 보이는지
+const numOf = (el, col) => Number((el?.querySelector('[data-col=' + col + ']')?.textContent ?? '').replace(/[^\d]/g, ''));
+const bdGroup = (g) => [...document.querySelectorAll('[data-breakdown-group="' + g + '"] [data-key]')].filter(vis).map((li) => ({ key: li.dataset.key, label: li.querySelector('[data-col=label]')?.textContent.trim(), count: numOf(li, 'count'), qty: numOf(li, 'qty'), received: numOf(li, 'received'), ok: readable(li.querySelector('[data-col=received]')).ok && readable(li.querySelector('[data-col=label]')).ok }));
+const setSelect = (sel, v) => { const s = document.querySelector(sel); if (!s) return null; s.value = v; s.dispatchEvent(new Event('change', { bubbles: true })); return s.value; };
+const visibleRows = () => [...scope().querySelectorAll('[data-row-id]')].filter(vis);
+const unitOf = (id) => { const e = [...document.querySelectorAll('[data-row-id="' + id + '"] [data-col=unit]')].find(vis); return e ? { text: e.textContent.trim(), ...readable(e) } : null; };
+const totalReceivedText = () => [...document.querySelectorAll('[data-total=received]')].find(vis)?.textContent.trim() ?? null;
 const headerBox = () => { const h = document.querySelector('header'); const r = h.getBoundingClientRect(); return { top: Math.round(r.top), h: Math.round(r.height), bottom: Math.round(r.bottom), position: getComputedStyle(h).position }; };
 `
 async function evaluate(expr) {
@@ -518,6 +533,109 @@ async function pcMenus() {
   await shot('menu-1440-operations')
 }
 
+// 지점·거점·서비스 차량 — 목록 표시·필터·집계 분해·등록 폼(차량 선택 → 지점 자동)·저장
+const BV = {
+  id: { unassigned: 'Belum ditentukan', branch: 'Cabang', vehicle: 'Kendaraan' },
+  ko: { unassigned: '미배정', branch: '지점', vehicle: '차량' },
+}
+const sum = (rows, k) => rows.reduce((s, r) => s + r[k], 0)
+async function breakdownSums(tag, expect) {
+  const g = await evaluate(`({ branch: bdGroup('branch'), vehicle: bdGroup('vehicle') })`)
+  for (const name of ['branch', 'vehicle']) {
+    const rows = g[name]
+    const ok = rows.length > 0 && rows.every((r) => r.ok) && sum(rows, 'received') === expect.received && sum(rows, 'qty') === expect.qty && sum(rows, 'count') === expect.count
+    check(`${tag}: ${name === 'branch' ? '지점' : '차량'}별 합계(건수·수량·수령액)의 합 = 전체 합계`, ok, { rows, expect })
+  }
+  return g
+}
+async function branchVehicleMobile(width, height, lang) {
+  const tag = `${width} ${lang.toUpperCase()} 지점·차량`
+  const l = BV[lang]
+  await viewport(width, height)
+  await open('', lang)
+  const o = await evaluate('overflow()')
+  check(`${tag}: 가로 넘침 없음`, noOverflow(o) && o.clientWidth === width, noOverflow(o) ? o : { ...o, offenders: await evaluate('offenders()') })
+  const f = await evaluate(`['#filter-branch', '#filter-vehicle'].map((sel) => { const e = document.querySelector(sel); const r = e ? inView(e) : null; return r ? { sel, ...r, h: Math.round(e.getBoundingClientRect().height), label: e.labels?.[0]?.textContent.trim() ?? null } : { sel, ok: false }; })`)
+  check(`${tag}: 지점·차량 필터가 화면 안, 높이 ${MIN_TARGET}px 이상, 라벨(${l.branch}/${l.vehicle})`, f.every((x) => x.ok && x.h >= MIN_TARGET) && f[0].label === l.branch && f[1].label === l.vehicle, f)
+  const u = await evaluate(`({ i01: unitOf('i01'), i05: unitOf('i05') })`)
+  check(`${tag}: 카드에 지점·거점·차량 표시, 미배정 표시(${l.unassigned})`, u.i01?.ok && u.i01.text === 'JBD · KRG · MP01' && u.i05?.ok && u.i05.text === l.unassigned, u)
+  const g = await breakdownSums(tag, { received: totalReceived, qty: totalQty, count: FIXTURE.installations.length })
+  const none = g.branch.find((r) => r.key === '__none__')
+  check(`${tag}: 지점 집계에 미배정 ${unassignedCount}건 행`, none?.label === l.unassigned && none.count === unassignedCount, none)
+  await shot(`bv-${width}-${lang}-installations`)
+  await evaluate(`setSelect('#filter-branch', 'SRG')`)
+  await sleep(250)
+  const fs = await evaluate(`({ rows: visibleRows().map((e) => e.dataset.rowId), total: totalReceivedText(), branch: bdGroup('branch'), o: overflow() })`)
+  check(`${tag}: 지점 필터(SRG) → ${srg.length}건, 합계 ${idr(srgReceived)}, 넘침 없음`, fs.rows.length === srg.length && fs.total === idr(srgReceived) && fs.branch.length === 1 && fs.branch[0].received === srgReceived && noOverflow(fs.o), fs)
+  await shot(`bv-${width}-${lang}-filter-srg`)
+}
+async function branchVehiclePc() {
+  const tag = '1440 지점·차량'
+  await viewport(1440, 900)
+  await open()
+  const u = await evaluate(`({ i01: unitOf('i01'), i05: unitOf('i05'), cols: [...scope().querySelectorAll('table')].find(vis)?.querySelectorAll('thead th').length })`)
+  check(`${tag}: 표에 지점·거점·차량 표시(열 수 9 유지), 미배정 표시`, u.i01?.text === 'JBD · KRG · MP01' && u.i05?.text === BV.id.unassigned && u.cols === 9, u)
+  await breakdownSums(tag, { received: totalReceived, qty: totalQty, count: FIXTURE.installations.length })
+  const jbd = await evaluate(`bdGroup('branch').find((r) => r.key === 'JBD')`)
+  const jbdWant = FIXTURE.installations.filter((i) => i.branchCode === 'JBD').reduce((s, i) => s + i.receivedAmount, 0)
+  check(`${tag}: JBD 행 수령액 = JBD 건 합`, jbd?.received === jbdWant, { jbd, want: jbdWant })
+  // 필터 선택지: JKT(본사)는 지점 실적 선택지에서 제외
+  const opts = await evaluate(`[...(document.querySelector('#filter-branch')?.options ?? [])].map((o) => o.value)`)
+  check(`${tag}: 지점 필터 선택지 = 전체·미배정·JBD SUB SRG TKG BPN (JKT 제외)`, same(opts, ['', '__none__', 'JBD', 'SUB', 'SRG', 'TKG', 'BPN']), opts)
+  await evaluate(`setSelect('#filter-branch', 'SRG')`)
+  await sleep(250)
+  const fs = await evaluate(`({ rows: visibleRows().map((e) => e.dataset.rowId), total: totalReceivedText(), branch: bdGroup('branch'), url: location.search })`)
+  check(`${tag}: 지점 필터(SRG) → ${srg.length}건·표 합계 = 지점 집계, URL 반영`, same(fs.rows, srg.map((i) => i.id)) && fs.total === idr(srgReceived) && fs.branch.length === 1 && fs.branch[0].key === 'SRG' && fs.branch[0].received === srgReceived && fs.url.includes('branch=SRG'), fs)
+  await evaluate(`setSelect('#filter-branch', '__none__')`)
+  await sleep(250)
+  const fn = await evaluate(`({ rows: visibleRows().length, units: visibleRows().map((e) => unitOf(e.dataset.rowId)?.text) })`)
+  check(`${tag}: 지점 필터(미배정) → ${unassignedCount}건, 모두 미배정 표시`, fn.rows === unassignedCount && fn.units.every((x) => x === BV.id.unassigned), fn)
+  await evaluate(`setSelect('#filter-branch', '')`)
+  await evaluate(`setSelect('#filter-vehicle', 'MP01')`)
+  await sleep(250)
+  const fv = await evaluate(`({ rows: visibleRows().map((e) => e.dataset.rowId), vehicle: bdGroup('vehicle') })`)
+  check(`${tag}: 차량 필터(MP01) → ${mp01Count}건`, fv.rows.length === mp01Count && fv.vehicle.length === 1 && fv.vehicle[0].key === 'MP01', fv)
+  await evaluate(`setSelect('#filter-vehicle', '')`)
+  await sleep(200)
+  await shot('bv-1440-installations')
+
+  // 상세(수정) 팝업에 저장된 지점·거점·차량이 선택돼 있는지
+  await evaluate(`[...document.querySelectorAll('[data-row-id="i01"] button')].find(vis)?.click(), true`)
+  await waitFor(`!!document.querySelector('[role=dialog] #vehicleCode')`)
+  const det = await evaluate(`({ b: document.querySelector('#branchCode')?.value, s: document.querySelector('#siteCode')?.value, v: document.querySelector('#vehicleCode')?.value })`)
+  check(`${tag}: 상세 팝업에 JBD·KRG·MP01 선택돼 있음`, det.b === 'JBD' && det.s === 'KRG' && det.v === 'MP01', det)
+  await pressEscape()
+  await waitFor(`!document.querySelector('[role=dialog]')`)
+
+  // 등록: 차량 선택 → 지점(·거점) 자동, 지점을 바꾸면 맞지 않는 차량은 해제, 저장 값 확인
+  await evaluate(`visibleButtons((b) => b.textContent.trim() === 'Tambah Pemasangan')[0]?.click(), true`)
+  await waitFor(`!!document.querySelector('[role=dialog] #vehicleCode')`)
+  const formOpts = await evaluate(`({ branch: [...(document.querySelector('#branchCode')?.options ?? [])].map((o) => o.value), site: [...(document.querySelector('#siteCode')?.options ?? [])].map((o) => o.value), vehicle: [...(document.querySelector('#vehicleCode')?.options ?? [])].map((o) => o.value) })`)
+  check(`${tag}: 등록 폼 선택지(지점 JKT 제외, 거점 KRG, 차량 MP01·MP02)`, same(formOpts.branch, ['', 'JBD', 'SUB', 'SRG', 'TKG', 'BPN']) && same(formOpts.site, ['', 'KRG']) && same(formOpts.vehicle, ['', 'MP01', 'MP02']), formOpts)
+  await evaluate(`setSelect('#vehicleCode', 'MP02')`)
+  await sleep(100)
+  await evaluate(`setSelect('#branchCode', 'SUB')`)
+  await sleep(100)
+  const cleared = await evaluate(`({ b: document.querySelector('#branchCode')?.value, v: document.querySelector('#vehicleCode')?.value })`)
+  check(`${tag}: 지점을 바꾸면 다른 지점 차량은 해제`, cleared.b === 'SUB' && cleared.v === '', cleared)
+  await evaluate(`setSelect('#vehicleCode', 'MP01')`)
+  await sleep(100)
+  const auto = await evaluate(`({ b: document.querySelector('#branchCode')?.value, s: document.querySelector('#siteCode')?.value })`)
+  check(`${tag}: 차량(MP01) 선택 → 지점 JBD·거점 KRG 자동`, auto.b === 'JBD' && auto.s === 'KRG', auto)
+  await evaluate(`(() => { const i = document.querySelector('#customerName'); if (!i) return false; i.value = 'PT Gamma Uji'; i.dispatchEvent(new Event('input')); document.querySelector('[role=dialog] form').requestSubmit(); return true; })()`)
+  const closed = await waitFor(`!document.querySelector('[role=dialog]')`, 5000)
+  await sleep(300)
+  const saved = await evaluate(`(() => { const d = JSON.parse(localStorage.getItem('mobilpress-data-v1')); const r = d.installations.find((x) => x.customerName === 'PT Gamma Uji'); return r ? { id: r.id, b: r.branchCode, s: r.siteCode, v: r.vehicleCode } : null; })()`)
+  // 새 행은 정렬상 1페이지 밖일 수 있어 차량 필터(MP01)로 좁혀서 목록 표시를 확인합니다.
+  if (saved) {
+    await evaluate(`setSelect('#filter-vehicle', 'MP01')`)
+    await waitFor(`!!unitOf(${JSON.stringify(saved.id)})`)
+  }
+  const shown = saved ? await evaluate(`unitOf(${JSON.stringify(saved.id)})`) : null
+  check(`${tag}: 차량 선택 저장 → branchCode JBD · siteCode KRG · vehicleCode MP01, 목록 표시`, closed && saved?.b === 'JBD' && saved.s === 'KRG' && saved.v === 'MP01' && shown?.text === 'JBD · KRG · MP01', { closed, saved, shown })
+  if (!closed) await pressEscape()
+}
+
 async function run() {
   // 390 — Laporan Kerja
   await mobileInstallations(390, 844, '390')
@@ -655,6 +773,10 @@ async function run() {
   check('1440 Laporan Kerja: 정렬 헤더 버튼 3개 유지', sortHdr.length === 3, sortHdr)
 
   await pcMenus()
+
+  // 지점·거점·서비스 차량
+  await branchVehiclePc()
+  for (const [w, h] of [[320, 700], [390, 844]]) for (const lang of ['id', 'ko']) await branchVehicleMobile(w, h, lang)
 
   check('loopback 외 요청 없음', foreignRequests.length === 0, foreignRequests)
 }

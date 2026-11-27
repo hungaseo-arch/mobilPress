@@ -2,6 +2,26 @@
 
 주요 코드 변경 내용과 주요사항을 기록합니다. 최신 항목이 위에 옵니다.
 
+## 2026-11-27 — 장착 실적에 지점·거점·서비스 차량 구분 (카드 mp-smg-02)
+
+**근거.** 실적이 어느 지점·차량에서 나왔는지 구분할 수 없었습니다. 지점 JBD SUB SRG TKG BPN, 본사 JKT, 거점 KRG,
+차량 MP01(JBD·KRG, 까라왕 1호차)·MP02(SRG, 스마랑 2호차). 코드는 IATA 우선, 예외 JBD·KRG.
+
+- **SQL** `sql/2026-11-27_branch_vehicle.sql` (작성만, 미실행): `branches`·`vehicles` 테이블과 마스터 행,
+  `installations.branch_code`·`site_code`·`vehicle_code`(FK, null 허용), 기존 행 백필(`branch_code is null` 인 행만
+  JBD·KRG, 차량 null). 되돌리기 SQL 은 파일 끝 주석. RLS·grant 변경 없음(카드 3). `db/schema.sql`(1b 절·컬럼)·`db/seed.sql` 반영.
+  **배포 순서: SQL 적용 → Data API 스키마 캐시 새로고침 → 앱 배포.**
+- 앱: 지점·차량 마스터는 `src/lib/branches.ts` 상수(앱이 두 테이블을 읽지 않음). `InstallationForm` 에 `branchCode`·`siteCode`·`vehicleCode`
+  (빈 값 = 미배정). Neon 저장 시 빈 문자열 → null(`formToSnake`).
+- 등록·수정 폼: 지점(JKT 제외)·차량·거점 선택. 차량을 고르면 지점·거점 자동, 지점을 바꾸면 다른 지점 차량은 해제.
+  작업자 버튼은 지점별 명단(`operationTeamByBranch`, 현재 JBD = Firman·Harun·Arun, 명단 없는 지점은 전체 인원).
+- 목록: PC 표 날짜 아래·모바일 카드 고객명 아래에 `JBD · KRG · MP01`, 지점 없으면 '미배정 / Belum ditentukan'. 표 열 수(9) 유지.
+- 필터: 지점(전체·미배정·5개 지점)·차량(전체·미배정·MP01·MP02), URL `branch`·`vehicle` 반영, 모바일 44px.
+  필터 결과가 없으면 빈 상태에 '지점·차량 필터 해제'.
+- 집계: 목록 아래 '지점별·차량별' 건수·수량·수령액(기간·필터·검색이 반영된 목록 기준, 미배정 묶음 포함 → 묶음 합 = 목록 합계).
+- 테스트(`tests/mobile-cards.mjs`): 지점·차량 검사 41개 추가. RED(기준 빌드) 143/180, GREEN 180/180.
+- 기본 요청고객 `PT. Total Tire Bank`(`emptyInstallation.distributor`)는 변경하지 않음(확인 후 결정).
+
 ## 2026-11-26 — 모바일(<640px) 내부 메뉴: 주 메뉴 2열 격자, 메뉴 터치 영역 44px
 
 **근거.** 로컬 mock(admin, 주 메뉴 6개) 320×700 · 390×844 에서 주 메뉴 높이 32px, ID/KO 28px(폭 32·33),

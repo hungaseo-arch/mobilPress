@@ -31,6 +31,41 @@ create table if not exists public.customers (
 );
 
 -- ─────────────────────────────────────────────
+-- 1b. 지점·거점·서비스 차량 마스터 (sql/2026-11-27_branch_vehicle.sql 과 동일)
+--     코드는 IATA 우선, 예외 JBD·KRG. JKT 는 본사(hq) 전용 — 실적 선택지에서 제외.
+--     RLS·grant 없음(권한 정책은 카드 3). 앱은 src/lib/branches.ts 상수를 씁니다.
+-- ─────────────────────────────────────────────
+create table if not exists public.branches (
+  code       text primary key,
+  name_ko    text not null,
+  name_id    text not null,
+  kind       text not null check (kind in ('branch', 'site', 'hq')),
+  start_date date,
+  active     boolean not null default true
+);
+insert into public.branches (code, name_ko, name_id, kind) values
+  ('JBD', '자보데타벡', 'Jabodetabek', 'branch'),
+  ('SUB', '수라바야', 'Surabaya', 'branch'),
+  ('SRG', '스마랑', 'Semarang', 'branch'),
+  ('TKG', '람풍', 'Lampung', 'branch'),
+  ('BPN', '발릭파판', 'Balikpapan', 'branch'),
+  ('JKT', '자카르타 본사', 'Jakarta (Kantor Pusat)', 'hq'),
+  ('KRG', '까라왕', 'Karawang', 'site')
+on conflict (code) do nothing;
+
+create table if not exists public.vehicles (
+  code        text primary key,
+  branch_code text not null references public.branches (code),
+  site_code   text references public.branches (code),
+  label       text not null default '',   -- 번호판 미정 → '1호차'·'2호차'
+  active      boolean not null default true
+);
+insert into public.vehicles (code, branch_code, site_code, label) values
+  ('MP01', 'JBD', 'KRG', '1호차'),
+  ('MP02', 'SRG', null, '2호차')
+on conflict (code) do nothing;
+
+-- ─────────────────────────────────────────────
 -- 2. 타이어 장착 실적 (installations)
 -- ─────────────────────────────────────────────
 create table if not exists public.installations (
@@ -57,6 +92,9 @@ create table if not exists public.installations (
   mobilization_fee bigint not null default 0,
   discount_rate    integer not null default 0,
   received_amount  bigint not null default 0,
+  branch_code      text references public.branches (code),   -- 지점 (null = 미배정)
+  site_code        text references public.branches (code),   -- 거점 (선택)
+  vehicle_code     text references public.vehicles (code),   -- 서비스 차량 (선택)
   owner_id         text not null default (auth.user_id()),
   created_at       timestamptz not null default now(),
   updated_at       timestamptz not null default now()
@@ -73,6 +111,10 @@ alter table public.installations add column if not exists tire_price bigint not 
 -- 장착 위치 컬럼 추가 (재실행 안전, sql/2026-09-10_installation_location.sql 과 동일)
 alter table public.installations add column if not exists install_area text not null default '';
 alter table public.installations add column if not exists location_url text not null default '';
+-- 지점·거점·서비스 차량 컬럼 추가 (재실행 안전, sql/2026-11-27_branch_vehicle.sql 과 동일 — 기존 행 백필은 그 파일에만 있음)
+alter table public.installations add column if not exists branch_code text references public.branches (code);
+alter table public.installations add column if not exists site_code text references public.branches (code);
+alter table public.installations add column if not exists vehicle_code text references public.vehicles (code);
 
 -- ─────────────────────────────────────────────
 -- 2b. 예산 집행 (budget_entries) — 인도네시아어 정본

@@ -16,6 +16,9 @@ export const emptyCustomer: CustomerForm = {
 
 export const emptyInstallation: InstallationForm = {
   workDate: '2026-07-10',
+  branchCode: '',
+  siteCode: '',
+  vehicleCode: '',
   distributor: 'PT. Total Tire Bank',
   customerName: '',
   product: '',

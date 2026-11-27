@@ -70,4 +70,14 @@ export function productLines(product: string): string[] {
 
 // 운영팀 인원 (운영자료 > 운영팀 명단과 동기 유지).
 // 장착 작업자 입력 시 후보로 제공하며, 통상 2~3인이 한 작업을 수행합니다.
-export const operationTeam = ['Firman', 'Harun', 'Arun'] as const
+// 운영팀(작업자) — 지점별로 나눠 둡니다. 현재는 JBD(까라왕 1호차) 인원만 있습니다.
+export const operationTeamByBranch: Record<string, readonly string[]> = {
+  JBD: ['Firman', 'Harun', 'Arun'],
+}
+// 전체 인원(기존 값 유지)
+export const operationTeam: readonly string[] = [...new Set(Object.values(operationTeamByBranch).flat())]
+// 지점의 작업자 목록 — 지점이 없거나 등록된 인원이 없으면 전체 인원
+export function workersFor(branchCode: string): readonly string[] {
+  const list = operationTeamByBranch[branchCode]
+  return list?.length ? list : operationTeam
+}

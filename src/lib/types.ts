@@ -66,6 +66,12 @@ export interface InstallationForm {
   mobilizationFee: number
   discountRate: number
   receivedAmount: number
+  /** 지점 코드 (branches.code, kind=branch) — '' 는 미배정 */
+  branchCode: string
+  /** 거점 코드 (branches.code, kind=site, 선택) — '' 는 없음 */
+  siteCode: string
+  /** 서비스 차량 코드 (vehicles.code, 선택) — '' 는 없음 */
+  vehicleCode: string
 }
 
 /** 예산 집행 구분 — 인도네시아어 정본(고정 3종) */

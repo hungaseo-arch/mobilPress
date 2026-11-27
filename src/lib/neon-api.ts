@@ -38,11 +38,13 @@ function rowToCamel<T>(row: Row): T {
   return out as T
 }
 
+const NULLABLE_CODES = new Set(['branchCode', 'siteCode', 'vehicleCode'])
+
 function formToSnake(form: Row): Row {
   const out: Row = {}
   for (const [key, value] of Object.entries(form)) {
-    // date 컬럼에 빈 문자열은 넣을 수 없으므로 null 로 변환
-    out[toSnake(key)] = value === '' && key.toLowerCase().includes('date') ? null : value
+    // date 컬럼과 지점·거점·차량 코드(FK)에 빈 문자열은 넣을 수 없으므로 null 로 변환
+    out[toSnake(key)] = value === '' && (key.toLowerCase().includes('date') || NULLABLE_CODES.has(key)) ? null : value
   }
   return out
 }

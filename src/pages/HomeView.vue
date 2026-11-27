@@ -15,6 +15,7 @@ import PeriodFilter from '@/components/PeriodFilter.vue'
 import InstallationsEmptyState from '@/components/InstallationsEmptyState.vue'
 import { usePagination } from '@/lib/pagination'
 import type { Customer, CustomerForm, Installation, InstallationForm } from '@/lib/types'
+import { UNASSIGNED, activeVehicles, unitText, workBranches } from '@/lib/branches'
 
 // 탭 전환/모달 오픈 시점에만 로드되는 컴포넌트 — 초기 번들에서 분리.
 const CustomerFormModal = defineAsyncComponent(() => import('@/components/CustomerFormModal.vue'))
@@ -61,14 +62,27 @@ if (PERIODS.includes(periodParam as Period)) store.period = periodParam as Perio
 // 검색은 장착 실적 탭에서만 동작하므로 다른 탭으로 열린 URL 의 q 는 무시합니다.
 if (activeTab.value === 'installations') store.query = urlParams.get('q') ?? store.query
 else store.query = ''
+// 지점·차량 필터도 장착 실적 탭에서만 — 선택지에 없는 값은 무시
+const BRANCH_FILTER_VALUES = ['', UNASSIGNED, ...workBranches.map((b) => b.code)]
+const VEHICLE_FILTER_VALUES = ['', UNASSIGNED, ...activeVehicles.map((v) => v.code)]
+const pickFilter = (key: string, allowed: string[]) => {
+  const v = activeTab.value === 'installations' ? (urlParams.get(key) ?? '') : ''
+  return allowed.includes(v) ? v : ''
+}
+store.branchFilter = pickFilter('branch', BRANCH_FILTER_VALUES)
+store.vehicleFilter = pickFilter('vehicle', VEHICLE_FILTER_VALUES)
 
 // 검색창이 없는 탭으로 옮기면 검색어를 비웁니다(보이지 않는 필터가 남지 않도록).
 watch(activeTab, (tab) => {
-  if (tab !== 'installations') store.query = ''
+  if (tab !== 'installations') {
+    store.query = ''
+    store.branchFilter = ''
+    store.vehicleFilter = ''
+  }
 })
 
 // 탭·서브탭·검색어를 URL 에 반영(replaceState) — 새로고침·링크 공유 시 보던 화면을 복원합니다.
-watch([activeTab, revenueTab, () => store.query, () => store.period], ([tab, sub, q, per]) => {
+watch([activeTab, revenueTab, () => store.query, () => store.period, () => store.branchFilter, () => store.vehicleFilter], ([tab, sub, q, per, br, ve]) => {
   const params = new URLSearchParams(window.location.search)
   const setOrDelete = (key: string, value: string, fallback: string) =>
     value && value !== fallback ? params.set(key, value) : params.delete(key)
@@ -76,6 +90,8 @@ watch([activeTab, revenueTab, () => store.query, () => store.period], ([tab, sub
   setOrDelete('sub', sub, 'customer')
   setOrDelete('q', q, '')
   setOrDelete('period', per, 'all')
+  setOrDelete('branch', br, '')
+  setOrDelete('vehicle', ve, '')
   const qs = params.toString()
   window.history.replaceState(null, '', `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`)
 })
@@ -167,7 +183,7 @@ watch(
   },
 )
 // 검색어·정렬이 바뀌어도 1페이지로 — 결과 수가 달라져도 페이지 수가 같으면 중간 페이지에 머물러 상위 결과를 놓친다
-watch([() => store.query, sort], () => instPage.go(1))
+watch([() => store.query, sort, () => store.branchFilter, () => store.vehicleFilter], () => instPage.go(1))
 const monthPage = usePagination(computed(() => store.revenueByMonth), 12)
 // 월별 매출 합계 행 — 표에 보이는 월 행의 합. 서버 summary 는 작업일 없는 건까지 포함해 열 합과 어긋날 수 있다.
 const monthTotal = computed(() =>
@@ -206,6 +222,32 @@ const installationsTotal = computed(() => {
   }
   return { qty, serviceFee, mobilizationFee, received }
 })
+
+// 지점·거점·차량 한 줄 표시 — 지점이 없으면 '미배정'
+const unitLabel = (item: Installation) => unitText(item) ?? t('unit.unassigned')
+// 차량 이름 — 라벨('1호차')은 한국어 데이터라 ID 화면에서는 코드와 소속 지점만
+function vehicleName(code: string) {
+  const v = activeVehicles.find((x) => x.code === code)
+  if (!v) return code
+  return lang.value === 'ko' ? `${v.code} · ${v.label} (${v.branchCode})` : `${v.code} (${v.branchCode})`
+}
+const filterSelectClass =
+  'h-11 w-full min-w-0 rounded-md border border-border bg-card px-2 text-sm text-foreground focus:border-primary focus:outline-none sm:h-9 sm:w-auto'
+const breakdownGroups = computed(() => [
+  {
+    key: 'branch',
+    title: t('unit.byBranch'),
+    rows: store.breakdownByBranch.map((r) => {
+      const b = workBranches.find((x) => x.code === r.key)
+      return { ...r, label: b ? `${b.code} · ${lang.value === 'ko' ? b.nameKo : b.nameId}` : t('unit.unassigned') }
+    }),
+  },
+  {
+    key: 'vehicle',
+    title: t('unit.byVehicle'),
+    rows: store.breakdownByVehicle.map((r) => ({ ...r, label: r.key === UNASSIGNED ? t('unit.unassigned') : vehicleName(r.key) })),
+  },
+])
 
 // 초기 데이터 등록 안내는 실제 데이터 표(장착 실적 / 실적 분석)에서만 노출합니다.
 // 불러오기에 실패했을 때는 "비어 있음"과 구분되어야 하므로 숨기고, 성공한 조회가 완전히 비어 있을 때만 보입니다.
@@ -775,6 +817,26 @@ onMounted(() => {
           </div>
         </div>
 
+        <!-- 지점·차량 필터 (장착 실적) — 모바일은 터치 영역 44px, sm 이상은 툴바와 같은 36px -->
+        <div v-if="activeTab === 'installations' && !store.loadError" class="-mt-2 mb-5 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-4">
+          <div class="min-w-0 sm:flex sm:items-center sm:gap-2">
+            <label for="filter-branch" class="mb-1 block text-xs font-medium text-muted-foreground sm:mb-0">{{ t('unit.branch') }}</label>
+            <select id="filter-branch" v-model="store.branchFilter" :class="filterSelectClass">
+              <option value="">{{ t('unit.allBranches') }}</option>
+              <option :value="UNASSIGNED">{{ t('unit.unassigned') }}</option>
+              <option v-for="b in workBranches" :key="b.code" :value="b.code">{{ b.code }} · {{ lang === 'ko' ? b.nameKo : b.nameId }}</option>
+            </select>
+          </div>
+          <div class="min-w-0 sm:flex sm:items-center sm:gap-2">
+            <label for="filter-vehicle" class="mb-1 block text-xs font-medium text-muted-foreground sm:mb-0">{{ t('unit.vehicle') }}</label>
+            <select id="filter-vehicle" v-model="store.vehicleFilter" :class="filterSelectClass">
+              <option value="">{{ t('unit.allVehicles') }}</option>
+              <option :value="UNASSIGNED">{{ t('unit.unassigned') }}</option>
+              <option v-for="v in activeVehicles" :key="v.code" :value="v.code">{{ vehicleName(v.code) }}</option>
+            </select>
+          </div>
+        </div>
+
         <!-- 로딩 -->
         <div
           v-if="store.loading"
@@ -806,7 +868,8 @@ onMounted(() => {
         </div>
 
         <!-- 장착 실적 -->
-        <section v-else-if="activeTab === 'installations'" class="rounded-lg border border-border bg-card">
+        <template v-else-if="activeTab === 'installations'">
+        <section class="rounded-lg border border-border bg-card">
           <!-- 모바일(<sm) 카드 목록 — 표를 옆으로 밀지 않아도 날짜·고객·수량·수령액을 읽습니다. sm 이상은 아래 기존 표. -->
           <div class="sm:hidden">
             <div v-if="store.filteredInstallations.length" class="flex items-center justify-end gap-2 border-b border-border px-4 py-2">
@@ -843,6 +906,7 @@ onMounted(() => {
                       <span class="block wrap-anywhere" :class="nameLinkClass">{{ maskedName(item.customerName) }}</span>
                       <span class="sr-only">{{ canEdit ? t('installations.rowHint') : t('installations.rowHintView') }}</span>
                     </button>
+                    <p data-col="unit" class="mt-0.5 text-xs text-muted-foreground wrap-anywhere">{{ unitLabel(item) }}</p>
                   </div>
                   <div class="-mr-1.5 flex shrink-0 gap-1">
                     <button
@@ -901,7 +965,7 @@ onMounted(() => {
                 </div>
                 <div class="ml-auto text-right">
                   <dt class="text-xs font-medium">{{ t('th.received') }}</dt>
-                  <dd class="whitespace-nowrap text-sm tabular-nums">{{ maskedIDR(installationsTotal.received) }}</dd>
+                  <dd data-total="received" class="whitespace-nowrap text-sm tabular-nums">{{ maskedIDR(installationsTotal.received) }}</dd>
                 </div>
               </dl>
             </div>
@@ -940,7 +1004,10 @@ onMounted(() => {
                 :data-row-id="item.id"
                 :data-highlight="highlightId === item.id ? '' : undefined"
                 class="has-[:focus-visible]:bg-primary-soft">
-                <td class="whitespace-nowrap px-4 py-3 text-foreground">{{ formatDate(item.workDate) }}</td>
+                <td class="whitespace-nowrap px-4 py-3 text-foreground">
+                  {{ formatDate(item.workDate) }}
+                  <span data-col="unit" class="block text-xs text-muted-foreground">{{ unitLabel(item) }}</span>
+                </td>
                 <td class="px-4 py-3">
                   <!-- 행 열기는 실제 버튼으로만 — 행 전체 클릭을 없애 셀 텍스트를 드래그·복사할 수 있습니다 -->
                   <button
@@ -1015,7 +1082,7 @@ onMounted(() => {
                 <!-- 할인은 건별 비율이라 합계를 두지 않는다 -->
                 <td class="px-4 py-3" />
                 <td class="px-4 py-3 whitespace-nowrap text-right tabular-nums">{{ maskedIDR(installationsTotal.mobilizationFee, true) }}</td>
-                <td class="px-4 py-3 whitespace-nowrap text-right tabular-nums">{{ maskedIDR(installationsTotal.received) }}</td>
+                <td data-total="received" class="px-4 py-3 whitespace-nowrap text-right tabular-nums">{{ maskedIDR(installationsTotal.received) }}</td>
                 <td class="asm-sticky-end px-4 py-3" />
               </tr>
             </tfoot>
@@ -1031,6 +1098,29 @@ onMounted(() => {
           />
           <p class="hidden border-t border-border px-4 py-2 text-xs text-muted-foreground sm:block">{{ t('th.refLegend') }}</p>
         </section>
+
+        <!-- 지점·차량별 합계 — 지금 목록(기간·지점·차량·검색 반영)을 나눈 값이라 묶음의 합 = 목록 합계 -->
+        <section
+          v-if="store.filteredInstallations.length"
+          data-breakdown
+          :aria-label="t('unit.breakdown')"
+          class="mt-4 grid gap-4 rounded-lg border border-border bg-card p-4 sm:grid-cols-2"
+        >
+          <div v-for="g in breakdownGroups" :key="g.key" class="min-w-0">
+            <h3 class="mb-2 text-sm font-bold text-foreground">{{ g.title }}</h3>
+            <ul :data-breakdown-group="g.key" class="divide-y divide-border text-sm">
+              <li v-for="r in g.rows" :key="r.key" :data-key="r.key" class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 py-2">
+                <span data-col="label" class="min-w-0 font-medium text-foreground wrap-anywhere">{{ r.label }}</span>
+                <span class="ml-auto flex flex-wrap items-baseline justify-end gap-x-3 tabular-nums text-muted-foreground">
+                  <span data-col="count" class="whitespace-nowrap">{{ formatNumber(r.count) }} {{ t('unit.items') }}</span>
+                  <span data-col="qty" class="whitespace-nowrap">{{ formatNumber(r.qty) }} pcs</span>
+                  <span data-col="received" class="whitespace-nowrap font-bold text-foreground">{{ maskedIDR(r.received) }}</span>
+                </span>
+              </li>
+            </ul>
+          </div>
+        </section>
+        </template>
 
         <!-- 실적 분석: 고객별 매출 / 월별 매출 (서브탭은 상단 검색 행에) -->
         <div v-else>
