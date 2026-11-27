@@ -1,6 +1,9 @@
 // 내장 mock API — 백엔드(VITE_API_PROXY_TARGET) 없이 앱이 완전 독립 동작하도록
 // /api/mobil-press/* 요청을 브라우저 localStorage 기반 저장소로 처리합니다.
 import { buildSummary, jsonResponse as json } from '@/lib/api-helpers'
+import { canAccessBranch } from '@/lib/branch-scope'
+import { findBranch } from '@/lib/branches'
+import { readMockPersona } from '@/lib/mock-persona'
 import type {
   AccessLog,
   AuditLog,
@@ -101,6 +104,7 @@ const mockMembers: MemberAccount[] = [
     email: 'admin@ptascendo.com',
     name: 'Admin Demo',
     role: 'admin',
+    branchCode: '',
     createdAt: '2026-06-01T01:00:00.000Z',
     lastLoginAt: '2026-08-14T02:15:00.000Z',
   },
@@ -109,6 +113,7 @@ const mockMembers: MemberAccount[] = [
     email: 'firman@ptascendo.com',
     name: 'Firman',
     role: 'staff',
+    branchCode: '',
     createdAt: '2026-06-14T03:20:00.000Z',
     lastLoginAt: '2026-08-13T10:00:00.000Z',
   },
@@ -117,6 +122,7 @@ const mockMembers: MemberAccount[] = [
     email: 'arun@ptascendo.com',
     name: 'Arun',
     role: 'staff',
+    branchCode: '',
     createdAt: '2026-07-02T06:40:00.000Z',
     lastLoginAt: '2026-08-12T09:12:00.000Z',
   },
@@ -125,6 +131,7 @@ const mockMembers: MemberAccount[] = [
     email: 'guest@ptascendo.com',
     name: 'Guest',
     role: 'user',
+    branchCode: '',
     createdAt: '2026-08-18T04:05:00.000Z',
     lastLoginAt: '',
   },
@@ -165,6 +172,11 @@ function createId(): string {
     : `id-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 }
 
+// RLS 흉내 — DB 정책(sql/2026-11-27_branch_scope.sql)과 같은 판정.
+//   계정 흉내(mock-persona)가 없으면 지금까지처럼 admin·전 지점으로 모두 허용합니다.
+const rlsDenied = () => json({ error: 'new row violates row-level security policy' }, 403)
+const adminOnly = () => json({ error: '관리자만 할 수 있습니다.' }, 403)
+
 /**
  * mock 라우터. apiFetch 가 넘겨준 경로('/mobil-press/...')와 RequestInit 를 받아
  * 실제 백엔드와 같은 형태의 Response 를 돌려줍니다.
@@ -174,21 +186,34 @@ export async function mockFetch(path: string, options?: RequestInit): Promise<Re
   const body = typeof options?.body === 'string' ? JSON.parse(options.body) : undefined
   const store = loadStore()
   const now = new Date().toISOString()
+  const persona = readMockPersona()
+  const role: UserRole = persona?.role ?? 'admin'
+  const userBranch = persona?.branchCode ?? ''
+  const isAdmin = role === 'admin'
+  const isStaff = role !== 'user'
+  /** select·update USING — 이 계정에 보이는 행인지 */
+  const visible = (row: { branchCode?: string }) => canAccessBranch(role, userBranch, row.branchCode)
+  /** insert·update WITH CHECK — staff 이상이고 결과 행의 지점이 범위 안인지 */
+  const writable = (row: { branchCode?: string }) => isStaff && canAccessBranch(role, userBranch, row.branchCode)
 
   if (path === '/mobil-press/access-logs' && method === 'GET') {
-    return json(mockAccessLogs)
+    return json(isAdmin ? mockAccessLogs : [])
   }
 
+  // audit_logs_select 는 is_admin() 전용 — 다른 계정에는 0건(스냅샷 노출 차단)
   if (path === '/mobil-press/audit-logs' && method === 'GET') {
-    return json(mockAuditLogs)
+    return json(isAdmin ? mockAuditLogs : [])
   }
 
+  // user_accounts 뷰는 where is_admin() 게이트 — admin 이 아니면 0행
   if (path === '/mobil-press/members' && method === 'GET') {
-    return json(mockMembers)
+    return json(isAdmin ? mockMembers : [])
   }
 
   if (path === '/mobil-press/members' && method === 'POST') {
-    const form = body as { name: string; email: string; role: UserRole }
+    if (!isAdmin) return adminOnly()
+    const form = body as { name: string; email: string; role: UserRole; branchCode?: string }
+    if (form.branchCode && !findBranch(form.branchCode)) return json({ error: `알 수 없는 지점입니다: ${form.branchCode}` }, 400)
     if (mockMembers.some((m) => m.email.toLowerCase() === form.email.toLowerCase())) {
       return json({ error: '이미 등록된 이메일입니다.' }, 409)
     }
@@ -197,6 +222,7 @@ export async function mockFetch(path: string, options?: RequestInit): Promise<Re
       email: form.email,
       name: form.name,
       role: form.role,
+      branchCode: form.branchCode ?? '',
       createdAt: new Date().toISOString(),
       lastLoginAt: '',
     }
@@ -206,13 +232,19 @@ export async function mockFetch(path: string, options?: RequestInit): Promise<Re
 
   const memberMatch = path.match(/^\/mobil-press\/members\/([^/]+)$/)
   if (memberMatch && method === 'PATCH') {
+    // user_roles_update_admin: admin 이고 본인 행이 아닐 때만
+    if (!isAdmin || memberMatch[1] === persona?.userId) return adminOnly()
     const member = mockMembers.find((m) => m.userId === memberMatch[1])
     if (!member) return json({ error: '계정을 찾을 수 없습니다.' }, 404)
-    member.role = (body as { role: UserRole }).role
+    const next = body as { role: UserRole; branchCode?: string }
+    if (next.branchCode && !findBranch(next.branchCode)) return json({ error: `알 수 없는 지점입니다: ${next.branchCode}` }, 400)
+    member.role = next.role
+    if (next.branchCode !== undefined) member.branchCode = next.branchCode
     return json(member)
   }
 
   if (memberMatch && method === 'DELETE') {
+    if (!isAdmin || memberMatch[1] === persona?.userId) return adminOnly()
     const index = mockMembers.findIndex((m) => m.userId === memberMatch[1])
     if (index === -1) return json({ error: '계정을 찾을 수 없습니다.' }, 404)
     mockMembers.splice(index, 1)
@@ -220,16 +252,19 @@ export async function mockFetch(path: string, options?: RequestInit): Promise<Re
   }
 
   if (path === '/mobil-press/data' && method === 'GET') {
+    const customers = store.customers.filter(visible)
+    const installations = store.installations.filter(visible)
     const data: MobilPressData = {
-      customers: [...store.customers].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
-      installations: [...store.installations].sort((a, b) => b.workDate.localeCompare(a.workDate)),
+      customers: [...customers].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+      installations: [...installations].sort((a, b) => b.workDate.localeCompare(a.workDate)),
       budgetEntries: [...store.budgetEntries].sort((a, b) => (a.entryDate || '').localeCompare(b.entryDate || '')),
-      summary: buildSummary(store.customers, store.installations),
+      summary: buildSummary(customers, installations),
     }
     return json(data)
   }
 
   if (path === '/mobil-press/customers' && method === 'POST') {
+    if (!writable(body as CustomerForm)) return rlsDenied()
     const customer: Customer = { ...(body as CustomerForm), id: createId(), createdAt: now, updatedAt: now }
     store.customers.push(customer)
     saveStore(store)
@@ -239,13 +274,18 @@ export async function mockFetch(path: string, options?: RequestInit): Promise<Re
   const customerMatch = path.match(/^\/mobil-press\/customers\/([^/]+)$/)
   if (customerMatch) {
     const index = store.customers.findIndex((c) => c.id === customerMatch[1])
-    if (index === -1) return json({ error: '고객을 찾을 수 없습니다.' }, 404)
+    // 범위 밖 행은 RLS 로 보이지 않으므로 없는 행과 같게 404
+    if (index === -1 || !visible(store.customers[index])) return json({ error: '고객을 찾을 수 없습니다.' }, 404)
     if (method === 'PATCH') {
-      store.customers[index] = { ...store.customers[index], ...(body as Partial<CustomerForm>), updatedAt: now }
+      const next = { ...store.customers[index], ...(body as Partial<CustomerForm>) }
+      if (!isStaff) return rlsDenied()
+      if (!writable(next)) return rlsDenied()
+      store.customers[index] = { ...next, updatedAt: now }
       saveStore(store)
       return json(store.customers[index])
     }
     if (method === 'DELETE') {
+      if (!isAdmin) return adminOnly()
       store.customers.splice(index, 1)
       saveStore(store)
       return json({ ok: true })
@@ -253,6 +293,7 @@ export async function mockFetch(path: string, options?: RequestInit): Promise<Re
   }
 
   if (path === '/mobil-press/installations' && method === 'POST') {
+    if (!writable(body as InstallationForm)) return rlsDenied()
     const installation: Installation = { ...(body as InstallationForm), id: createId(), createdAt: now, updatedAt: now }
     store.installations.push(installation)
     saveStore(store)
@@ -262,24 +303,26 @@ export async function mockFetch(path: string, options?: RequestInit): Promise<Re
   const installationMatch = path.match(/^\/mobil-press\/installations\/([^/]+)$/)
   if (installationMatch) {
     const index = store.installations.findIndex((i) => i.id === installationMatch[1])
-    if (index === -1) return json({ error: '장착 정보를 찾을 수 없습니다.' }, 404)
+    if (index === -1 || !visible(store.installations[index])) return json({ error: '장착 정보를 찾을 수 없습니다.' }, 404)
     if (method === 'PATCH') {
-      store.installations[index] = {
-        ...store.installations[index],
-        ...(body as Partial<InstallationForm>),
-        updatedAt: now,
-      }
+      const next = { ...store.installations[index], ...(body as Partial<InstallationForm>) }
+      // USING(기존 행)·WITH CHECK(바뀐 행) 둘 다 — 다른 지점으로 옮기는 수정은 거부
+      if (!writable(store.installations[index]) || !writable(next)) return rlsDenied()
+      store.installations[index] = { ...next, updatedAt: now }
       saveStore(store)
       return json(store.installations[index])
     }
     if (method === 'DELETE') {
+      if (!isAdmin) return adminOnly()
       store.installations.splice(index, 1)
       saveStore(store)
       return json({ ok: true })
     }
   }
 
+  // 예산은 전 지점 공유(정책 변경 없음) — staff 이상 등록·수정, admin 삭제
   if (path === '/mobil-press/budget_entries' && method === 'POST') {
+    if (!isStaff) return rlsDenied()
     const entry: BudgetEntry = { ...(body as BudgetEntryForm), id: createId(), createdAt: now, updatedAt: now }
     store.budgetEntries.push(entry)
     saveStore(store)
@@ -291,6 +334,7 @@ export async function mockFetch(path: string, options?: RequestInit): Promise<Re
     const index = store.budgetEntries.findIndex((b) => b.id === budgetMatch[1])
     if (index === -1) return json({ error: '예산 항목을 찾을 수 없습니다.' }, 404)
     if (method === 'PATCH') {
+      if (!isStaff) return rlsDenied()
       store.budgetEntries[index] = {
         ...store.budgetEntries[index],
         ...(body as Partial<BudgetEntryForm>),
@@ -300,6 +344,7 @@ export async function mockFetch(path: string, options?: RequestInit): Promise<Re
       return json(store.budgetEntries[index])
     }
     if (method === 'DELETE') {
+      if (!isAdmin) return adminOnly()
       store.budgetEntries.splice(index, 1)
       saveStore(store)
       return json({ ok: true })
@@ -307,4 +352,10 @@ export async function mockFetch(path: string, options?: RequestInit): Promise<Re
   }
 
   return json({ error: `알 수 없는 요청입니다: ${method} ${path}` }, 404)
+}
+
+// mock 모드 전용 — 브라우저 테스트(tests/mobile-cards.mjs)가 화면을 거치지 않은 직접 요청도
+// RLS 흉내로 막히는지 확인할 때 씁니다. 이 모듈은 mock 모드에서만 불러오므로 neon 번들에는 없습니다.
+if (typeof window !== 'undefined') {
+  ;(window as unknown as { __mobilpressMock?: { fetch: typeof mockFetch } }).__mobilpressMock = { fetch: mockFetch }
 }

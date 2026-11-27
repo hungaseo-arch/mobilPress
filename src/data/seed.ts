@@ -12,6 +12,7 @@ export const emptyCustomer: CustomerForm = {
   insight: '',
   status: 'prospect',
   lastVisitDate: '',
+  branchCode: '',
 }
 
 export const emptyInstallation: InstallationForm = {

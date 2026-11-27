@@ -3,12 +3,12 @@ import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { apiFetch } from '@/lib/api'
 import { netServiceFee } from '@/lib/api-helpers'
-import { currentUser, maskSensitive } from '@/lib/auth-state'
+import { currentUser, isAdmin, maskSensitive } from '@/lib/auth-state'
 import { parseApi } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { inRange, periodRange, previousRange, type Period } from '@/lib/period'
 import { SEED_COUNTS } from '@/data/seed'
-import { UNASSIGNED, activeVehicles, workBranches } from '@/lib/branches'
+import { UNASSIGNED, activeVehicles, branches } from '@/lib/branches'
 import type {
   BudgetEntry,
   BudgetEntryForm,
@@ -82,10 +82,12 @@ export const useMobilPressStore = defineStore('mobilPress', () => {
   const vehicleFilter = ref('')
   const matchCode = (value: string | undefined, filter: string) =>
     !filter || (filter === UNASSIGNED ? !value : value === filter)
+  // 지점 필터는 admin 전용(카드 mp-smg-03) — 다른 계정은 서버(RLS)가 이미 지점 범위로 걸러 준 행을 그대로 봅니다.
+  const activeBranchFilter = computed(() => (isAdmin.value ? branchFilter.value : ''))
   const unitInstallations = computed(() =>
-    branchFilter.value || vehicleFilter.value
+    activeBranchFilter.value || vehicleFilter.value
       ? periodInstallations.value.filter(
-          (i: Installation) => matchCode(i.branchCode, branchFilter.value) && matchCode(i.vehicleCode, vehicleFilter.value),
+          (i: Installation) => matchCode(i.branchCode, activeBranchFilter.value) && matchCode(i.vehicleCode, vehicleFilter.value),
         )
       : periodInstallations.value,
   )
@@ -121,7 +123,8 @@ export const useMobilPressStore = defineStore('mobilPress', () => {
     }
     return [...order, UNASSIGNED].flatMap((k) => map.get(k) ?? [])
   }
-  const breakdownByBranch = computed(() => breakdown('branchCode', workBranches.map((b) => b.code)))
+  // 지점 계정 KRG 처럼 kind=site 코드가 지점으로 저장된 행도 미배정으로 섞이지 않게 마스터 전체 순서를 씁니다.
+  const breakdownByBranch = computed(() => breakdown('branchCode', branches.map((b) => b.code)))
   const breakdownByVehicle = computed(() => breakdown('vehicleCode', activeVehicles.map((v) => v.code)))
 
   const revenueByCustomer = computed(() => {

@@ -101,14 +101,29 @@ function doPost(e) {
 }
 
 /**
+ * JWT payload 의 sub(= auth.user_id())를 꺼냅니다. 서명 검증은 하지 않습니다 —
+ * 아래 Data API 호출이 같은 토큰으로 서명을 검증하므로, 여기서는 필터 값으로만 씁니다.
+ */
+function jwtSub_(authToken) {
+  var parts = String(authToken).split('.');
+  if (parts.length !== 3) throw new Error('invalid auth token');
+  var b64 = parts[1] + '===='.slice((parts[1].length % 4) || 4);
+  var payload = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(b64)).getDataAsString());
+  if (!payload || !payload.sub) throw new Error('invalid auth token');
+  return String(payload.sub);
+}
+
+/**
  * 호출자의 Neon JWT 로 user_roles 를 조회해 역할을 확인합니다.
- * RLS 가 본인 행만 반환하므로 필터 없이 첫 행을 읽으면 됩니다.
+ * admin 은 RLS(user_roles_select_admin)로 모든 계정 행을 읽을 수 있어서, 필터 없이 첫 행을 읽으면
+ * 다른 계정의 역할이 잡힐 수 있습니다. 그래서 JWT 의 sub 로 본인 행만 조회합니다.
  */
 function requireRole_(authToken, allowed) {
   if (!REQUIRE_ROLE_CHECK) return;
   if (!authToken) throw new Error('missing auth token');
 
-  var res = UrlFetchApp.fetch(DATA_API_URL + '/user_roles?select=role&limit=1', {
+  var sub = jwtSub_(authToken);
+  var res = UrlFetchApp.fetch(DATA_API_URL + '/user_roles?select=role&user_id=eq.' + encodeURIComponent(sub) + '&limit=1', {
     method: 'get',
     headers: { Authorization: 'Bearer ' + authToken },
     muteHttpExceptions: true,

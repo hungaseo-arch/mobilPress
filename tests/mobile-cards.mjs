@@ -259,7 +259,7 @@ async function viewport(width, height) {
 async function open(query = '', lang = 'id') {
   await send('Page.navigate', { url: BASE })
   await waitFor(`document.readyState === 'complete'`)
-  await evaluate(`(localStorage.setItem('mobilpress-data-v1', ${JSON.stringify(JSON.stringify(FIXTURE))}), localStorage.setItem('mobilpress-lang', '${lang}'), true)`)
+  await evaluate(`(localStorage.setItem('mobilpress-data-v1', ${JSON.stringify(JSON.stringify(FIXTURE))}), localStorage.setItem('mobilpress-lang', '${lang}'), localStorage.removeItem('mobilpress-mock-persona'), true)`)
   await send('Page.navigate', { url: BASE + query })
   // 고정 데이터가 실제로 그려질 때까지(로딩 상자 없음 + 결과 영역에 금액 표시)
   const ready = await waitFor(`document.readyState === 'complete' && !document.querySelector('main [role=status].py-14') && /Rp \\d/.test(sec().textContent)`, 10000)
@@ -636,6 +636,299 @@ async function branchVehiclePc() {
   if (!closed) await pressEscape()
 }
 
+// ── 역할 × 지점 범위 (카드 mp-smg-03) ─────────────────────────────
+// mock 은 로그인이 없으므로 localStorage 'mobilpress-mock-persona' = { role, branchCode } 로 계정을 흉내 냅니다.
+// 값이 없으면 지금까지처럼 admin·전 지점(위 기존 테스트 전부). mock API 는 이 값으로 DB RLS 와 같은 판정을 합니다.
+const PERSONAS = {
+  admin: { role: 'admin', branchCode: '' },
+  srg: { role: 'staff', branchCode: 'SRG' },
+  krg: { role: 'staff', branchCode: 'KRG' },
+  free: { role: 'staff', branchCode: '' },
+  user: { role: 'user', branchCode: '' },
+}
+// 고객 지점: c1 JBD, c2 SRG, c3 미지정(마이그레이션 전 행 흉내). 실적 i13 은 KRG 지점 계정 확인용.
+const PFIX = JSON.parse(JSON.stringify(FIXTURE))
+PFIX.customers[0].branchCode = 'JBD'
+PFIX.customers[1].branchCode = 'SRG'
+PFIX.installations.push(inst('i13', '2026-11-10', BETA, 1, 500000, unit('KRG')))
+const allInst = PFIX.installations.map((i) => i.id).sort()
+const ownInst = (b) => PFIX.installations.filter((i) => i.branchCode === b).map((i) => i.id).sort()
+const ownCust = (b) => PFIX.customers.filter((c) => c.branchCode === b).map((c) => c.id).sort()
+const WORK_BRANCHES = ['JBD', 'SUB', 'SRG', 'TKG', 'BPN']
+const ALL_BRANCHES = ['JBD', 'SUB', 'SRG', 'TKG', 'BPN', 'JKT', 'KRG']
+const RULES = {
+  id: { branchRequired: 'Cabang wajib dipilih sebelum menyimpan.', fillHint: 'Data lama ini belum punya cabang. Pilih cabang sebelum menyimpan.' },
+  ko: { branchRequired: '지점을 선택해야 저장할 수 있습니다.', fillHint: '지점이 비어 있는 기존 실적입니다. 저장하려면 지점을 선택하세요.' },
+}
+async function openAs(persona, query = '', lang = 'id') {
+  await send('Page.navigate', { url: BASE })
+  await waitFor(`document.readyState === 'complete'`)
+  await evaluate(`(localStorage.setItem('mobilpress-data-v1', ${JSON.stringify(JSON.stringify(PFIX))}), localStorage.setItem('mobilpress-lang', '${lang}'), localStorage.setItem('mobilpress-mock-persona', ${JSON.stringify(JSON.stringify(persona))}), true)`)
+  await send('Page.navigate', { url: BASE + query })
+  const ready = await waitFor(`document.readyState === 'complete' && !!document.querySelector('main') && !document.querySelector('main [role=status].py-14')`, 10000)
+  if (!ready) throw new Error(`화면 준비 실패(persona): ${query}`)
+  await sleep(400)
+}
+// 페이지 안에서 mock API 를 직접 호출 — 화면을 우회한 요청도 막히는지(서버 RLS 흉내) 확인용
+const api = (method, p, body) => evaluate(`(async () => { const f = window.__mobilpressMock?.fetch; if (!f) return { status: -1 }; const r = await f(${JSON.stringify(p)}, { method: ${JSON.stringify(method)}, headers: { 'Content-Type': 'application/json' }, ${body ? `body: ${JSON.stringify(JSON.stringify(body))}` : ''} }); let j = null; try { j = await r.json(); } catch {} return { status: r.status, body: j }; })()`)
+const instBody = (branchCode, extra = {}) => ({ ...inst('x', '2026-11-26', 'PT Uji Role', 1, 1000), branchCode, siteCode: '', vehicleCode: '', ...extra, id: undefined, createdAt: undefined, updatedAt: undefined })
+const custBody = (branchCode) => ({ ...customer('x', 'PT Uji Pelanggan', 'Jawa'), branchCode, id: undefined, createdAt: undefined, updatedAt: undefined })
+
+async function roleApiMatrix() {
+  await viewport(1440, 900)
+  for (const [key, persona] of Object.entries(PERSONAS)) {
+    const tag = `권한 API ${key}(${persona.role}${persona.branchCode ? '·' + persona.branchCode : '·전 지점'})`
+    const scoped = persona.role !== 'admin' && !!persona.branchCode
+    const isStaff = persona.role !== 'user'
+    await openAs(persona)
+    const d = await api('GET', '/mobil-press/data')
+    const ids = (d.body?.installations ?? []).map((i) => i.id).sort()
+    const cids = (d.body?.customers ?? []).map((c) => c.id).sort()
+    const wantI = scoped ? ownInst(persona.branchCode) : allInst
+    const wantC = scoped ? ownCust(persona.branchCode) : PFIX.customers.map((c) => c.id).sort()
+    check(`${tag}: 조회 — 실적 ${wantI.length}건·고객 ${wantC.length}곳만 (지점 범위)`, d.status === 200 && same(ids, wantI) && same(cids, wantC), { status: d.status, ids, cids, wantI, wantC })
+    // 등록: 자기 지점(전 지점 계정은 SUB)
+    const own = scoped ? persona.branchCode : 'SUB'
+    const pOwn = await api('POST', '/mobil-press/installations', instBody(own))
+    check(`${tag}: 실적 등록(지점 ${own}) → ${isStaff ? '허용 201' : '거부 403'}`, isStaff ? pOwn.status === 201 && pOwn.body?.branchCode === own : pOwn.status === 403, pOwn.status)
+    // 등록: 다른 지점 / 지점 없음
+    const other = persona.branchCode === 'SRG' ? 'JBD' : 'SRG'
+    const pOther = await api('POST', '/mobil-press/installations', instBody(other))
+    const pNull = await api('POST', '/mobil-press/installations', instBody(''))
+    const otherOk = scoped || !isStaff ? pOther.status === 403 : pOther.status === 201
+    const nullOk = scoped || !isStaff ? pNull.status === 403 : pNull.status === 201
+    check(`${tag}: 실적 등록(다른 지점 ${other}·지점 없음) → ${scoped || !isStaff ? '둘 다 거부 403' : '허용(전 지점 계정)'}`, otherOk && nullOk, { other: pOther.status, none: pNull.status })
+    // 수정: 다른 지점 행(i01 JBD 또는 i02 SRG)
+    const foreignRow = persona.branchCode === 'JBD' ? 'i02' : 'i01'
+    const uForeign = await api('PATCH', `/mobil-press/installations/${foreignRow}`, { note: 'x' })
+    check(`${tag}: 다른 지점 행(${foreignRow}) 수정 → ${scoped ? '안 보임 404' : isStaff ? '허용 200' : '거부 403'}`, scoped ? uForeign.status === 404 : isStaff ? uForeign.status === 200 : uForeign.status === 403, uForeign.status)
+    if (scoped) {
+      const mine = ownInst(persona.branchCode)[0]
+      const uKeep = await api('PATCH', `/mobil-press/installations/${mine}`, { note: 'keep' })
+      const uMove = await api('PATCH', `/mobil-press/installations/${mine}`, { branchCode: other })
+      const after = await api('GET', '/mobil-press/data')
+      const row = (after.body?.installations ?? []).find((i) => i.id === mine)
+      check(`${tag}: 자기 지점 행(${mine}) 수정 허용 200, 다른 지점(${other})으로 이동은 거부 403·값 유지`, uKeep.status === 200 && uMove.status === 403 && row?.branchCode === persona.branchCode, { keep: uKeep.status, move: uMove.status, branch: row?.branchCode })
+    }
+    // 삭제: admin 만
+    const victim = scoped ? ownInst(persona.branchCode)[0] : 'i05'
+    const del = await api('DELETE', `/mobil-press/installations/${victim}`)
+    const afterDel = await api('GET', '/mobil-press/data')
+    const still = (afterDel.body?.installations ?? []).some((i) => i.id === victim)
+    check(`${tag}: 실적 삭제(${victim}) → ${persona.role === 'admin' ? '허용' : '거부 403·행 유지'}`, persona.role === 'admin' ? del.status === 200 && !still : del.status === 403 && still, { status: del.status, still })
+    // 고객: 등록(자기·다른 지점), 다른 지점 고객 수정
+    const cOwn = await api('POST', '/mobil-press/customers', custBody(own))
+    const cOther = await api('POST', '/mobil-press/customers', custBody(other))
+    const cForeign = await api('PATCH', `/mobil-press/customers/${persona.branchCode === 'JBD' ? 'c2' : 'c1'}`, { insight: 'x' })
+    const cOk = !isStaff
+      ? cOwn.status === 403 && cOther.status === 403 && cForeign.status === 403
+      : scoped
+        ? cOwn.status === 201 && cOther.status === 403 && cForeign.status === 404
+        : cOwn.status === 201 && cOther.status === 201 && cForeign.status === 200
+    check(`${tag}: 고객 등록(자기/다른 지점)·다른 지점 고객 수정`, cOk, { own: cOwn.status, other: cOther.status, foreignPatch: cForeign.status })
+    // 예산: 전 지점 공유 — staff 이상이면 지점과 무관하게 등록
+    const b = await api('POST', '/mobil-press/budget_entries', { entryDate: '2026-11-26', category: 'x', item: 'x', amount: 1, note: '' })
+    check(`${tag}: 예산 등록(전 지점 공유) → ${isStaff ? '허용 201' : '거부 403'}`, isStaff ? b.status === 201 : b.status === 403, b.status)
+    // 변경 이력·회원 목록: admin 만
+    const audit = await api('GET', '/mobil-press/audit-logs')
+    const members = await api('GET', '/mobil-press/members')
+    const adm = persona.role === 'admin'
+    check(`${tag}: 변경 이력·회원 목록 → ${adm ? '보임' : '0건'}`, audit.status === 200 && members.status === 200 && (adm ? audit.body.length > 0 && members.body.length > 0 && members.body.every((m) => 'branchCode' in m) : audit.body.length === 0 && members.body.length === 0), { audit: audit.body?.length, members: members.body?.length })
+    const mp = await api('PATCH', '/mobil-press/members/mock-user-2', { role: 'staff', branchCode: 'SRG' })
+    check(`${tag}: 회원 지점 지정(PATCH) → ${adm ? '허용·branchCode SRG' : '거부 403'}`, adm ? mp.status === 200 && mp.body?.branchCode === 'SRG' && mp.body?.role === 'staff' : mp.status === 403, { status: mp.status, body: mp.body })
+    if (adm) {
+      const self = await api('PATCH', '/mobil-press/members/mock-user-1', { role: 'admin', branchCode: 'SRG' })
+      const clear = await api('PATCH', '/mobil-press/members/mock-user-2', { role: 'staff', branchCode: '' })
+      check(`${tag}: 본인 계정 지점 변경 거부 403, 지점 비우기('' → 전 지점) 허용`, self.status === 403 && clear.status === 200 && clear.body?.branchCode === '', { self: self.status, clear: clear.status, body: clear.body })
+    }
+  }
+}
+
+const formState = () => evaluate(`(() => { const b = document.querySelector('[role=dialog] #branchCode'); const d = document.querySelector('[role=dialog] #distributor'); const v = document.querySelector('[role=dialog] #vehicleCode'); return b ? { branch: b.value, disabled: b.disabled, options: [...b.options].map((o) => o.value), vehicles: v ? [...v.options].map((o) => o.value) : null, distributor: d?.value, distRequired: !!d?.required, workers: [...document.querySelectorAll('[role=dialog] [data-worker]')].map((x) => x.dataset.worker) } : null; })()`)
+const alertText = () => evaluate(`[...document.querySelectorAll('[role=dialog] [role=alert]')].filter(vis).map((e) => ({ text: e.textContent.trim(), ...readable(e) }))`)
+const submitForm = (customerName, distributor) => evaluate(`(() => { const set = (sel, v) => { const i = document.querySelector(sel); if (!i) return; i.value = v; i.dispatchEvent(new Event('input')); }; set('#customerName', ${JSON.stringify(customerName)}); ${distributor === undefined ? '' : `set('#distributor', ${JSON.stringify(distributor)});`} const f = document.querySelector('[role=dialog] form'); if (!f) return null; f.requestSubmit(); return f.checkValidity(); })()`)
+const storedRow = (name) => evaluate(`(() => { const d = JSON.parse(localStorage.getItem('mobilpress-data-v1')); const r = d.installations.find((x) => x.customerName === ${JSON.stringify(name)}); return r ? { b: r.branchCode, dist: r.distributor } : null; })()`)
+const openAdd = async (lang = 'id') => {
+  await evaluate(`visibleButtons((b) => b.textContent.trim() === ${JSON.stringify(lang === 'ko' ? '장착 등록' : 'Tambah Pemasangan')})[0]?.click(), true`)
+  return waitFor(`!!document.querySelector('[role=dialog] #branchCode')`)
+}
+const uiOf = () => evaluate(`({ rows: visibleRows().map((e) => e.dataset.rowId).sort(), filter: !!document.querySelector('#filter-branch'), vehicleFilter: !!document.querySelector('#filter-vehicle'), add: visibleButtons((b) => ['Tambah Pemasangan', '장착 등록'].includes(b.textContent.trim())).length, tabs: navBtns().map((b) => b.textContent.trim()), o: overflow() })`)
+
+async function roleUiMatrix() {
+  await viewport(1440, 900)
+  // admin — 지점 필터 보임, 지점 선택 필수(비우면 저장 불가·ID 문구), 요청고객 기본값 유지
+  await openAs(PERSONAS.admin, '')
+  let u = await uiOf()
+  check('권한 화면 admin: 전 지점 실적·지점 필터·등록 버튼·로그/회원 탭', u.filter && u.add === 1 && u.tabs.length === 6 && noOverflow(u.o), u)
+  await openAdd()
+  let f = await formState()
+  check('권한 화면 admin: 등록 폼 지점 선택 가능(JKT 제외), 요청고객 기본값 PT. Total Tire Bank', f && !f.disabled && same(f.options, ['', ...WORK_BRANCHES]) && f.branch === '' && f.distributor === 'PT. Total Tire Bank', f)
+  await submitForm('PT Admin Tanpa Cabang')
+  await sleep(300)
+  let al = await alertText()
+  check(`권한 화면 admin: 지점 비우고 저장 → 저장 안 됨, 오류 문구(ID "${RULES.id.branchRequired}")`, !!(await evaluate(`!!document.querySelector('[role=dialog]')`)) && !(await storedRow('PT Admin Tanpa Cabang')) && al.some((a) => a.text === RULES.id.branchRequired && a.ok), al)
+  await evaluate(`setSelect('#branchCode', 'TKG')`)
+  await submitForm('PT Admin Tanpa Cabang')
+  await waitFor(`!document.querySelector('[role=dialog]')`, 5000)
+  await sleep(300)
+  let row = await storedRow('PT Admin Tanpa Cabang')
+  check('권한 화면 admin: 지점(TKG) 고르면 저장', row?.b === 'TKG', row)
+  // 기존 미배정 행(i05) 수정 — 안내 문구, 지점 없이는 저장 불가
+  await evaluate(`[...document.querySelectorAll('[data-row-id="i05"] button')].find(vis)?.click(), true`)
+  await waitFor(`!!document.querySelector('[role=dialog] #branchCode')`)
+  const hint = await evaluate(`[...document.querySelectorAll('[role=dialog] [data-hint=branch-fill]')].filter(vis).map((e) => e.textContent.trim())`)
+  await evaluate(`document.querySelector('[role=dialog] form')?.requestSubmit(), true`)
+  await sleep(300)
+  const stillOpen = await evaluate(`!!document.querySelector('[role=dialog]')`)
+  const i05 = await evaluate(`JSON.parse(localStorage.getItem('mobilpress-data-v1')).installations.find((x) => x.id === 'i05')?.branchCode ?? null`)
+  check('권한 화면 admin: 미배정 기존 행 수정 → 지점 채우기 안내, 지점 없이는 저장 안 됨(행은 그대로 미배정)', same(hint, [RULES.id.fillHint]) && stillOpen && i05 === null, { hint, stillOpen, i05 })
+  await pressEscape()
+  await waitFor(`!document.querySelector('[role=dialog]')`)
+
+  // SRG staff — 자기 지점만 보임, 지점 필터 없음, 지점 고정, 요청고객 빈 값+필수, 작업자 = workersFor('SRG')
+  await openAs(PERSONAS.srg, '')
+  u = await uiOf()
+  check('권한 화면 SRG staff: 실적은 SRG(i02·i07)만, 지점 필터 숨김, 등록 버튼 보임, 로그/회원 탭 없음', same(u.rows, ownInst('SRG')) && !u.filter && u.vehicleFilter && u.add === 1 && u.tabs.length === 4 && noOverflow(u.o), u)
+  await openAdd()
+  f = await formState()
+  check('권한 화면 SRG staff: 등록 폼 지점 SRG 고정(선택 불가), 차량은 SRG 차량만, 요청고객 빈 값·필수, 작업자 = 지점 목록', f && f.disabled && f.branch === 'SRG' && same(f.options, ['SRG']) && same(f.vehicles, ['', 'MP02']) && f.distributor === '' && f.distRequired && same(f.workers, ['Firman', 'Harun', 'Arun']), f)
+  const valid = await submitForm('PT Semarang Uji')
+  await sleep(300)
+  check('권한 화면 SRG staff: 요청고객 비우면 저장 안 됨(필수)', valid === false && !(await storedRow('PT Semarang Uji')), { valid })
+  await submitForm('PT Semarang Uji', 'PT Distributor Semarang')
+  await waitFor(`!document.querySelector('[role=dialog]')`, 5000)
+  await sleep(300)
+  row = await storedRow('PT Semarang Uji')
+  check('권한 화면 SRG staff: 저장 → 지점 SRG·요청고객 입력값', row?.b === 'SRG' && row.dist === 'PT Distributor Semarang', row)
+  // URL 로 지점 필터를 넣어도 무시(admin 전용)
+  await openAs(PERSONAS.srg, '?branch=JBD')
+  u = await uiOf()
+  check('권한 화면 SRG staff: URL ?branch=JBD 는 무시, SRG 실적 그대로', same(u.rows, ownInst('SRG')) && !u.filter, u)
+
+  // KRG staff — 자기 지점(KRG) 고정
+  await openAs(PERSONAS.krg)
+  u = await uiOf()
+  check('권한 화면 KRG staff: 실적은 KRG(i13)만, 지점 필터 숨김', same(u.rows, ownInst('KRG')) && !u.filter, u)
+  await openAdd()
+  f = await formState()
+  check('권한 화면 KRG staff: 등록 폼 지점 KRG 고정, 요청고객 빈 값·필수', f && f.disabled && f.branch === 'KRG' && same(f.options, ['KRG']) && f.distributor === '' && f.distRequired, f)
+  await pressEscape()
+
+  // 지점 미지정 staff — 전 지점 보임, 지점 필터 숨김(admin 전용), 지점 선택 필수, 요청고객 기본값 유지
+  await openAs(PERSONAS.free, '')
+  u = await uiOf()
+  check('권한 화면 지점 미지정 staff: 지점 필터 숨김(admin 전용), 등록 버튼, 로그/회원 탭 없음', !u.filter && u.add === 1 && u.tabs.length === 4, u)
+  await openAdd()
+  f = await formState()
+  check('권한 화면 지점 미지정 staff: 지점 선택 가능·필수, 요청고객 기본값 유지', f && !f.disabled && same(f.options, ['', ...WORK_BRANCHES]) && f.distributor === 'PT. Total Tire Bank', f)
+  await submitForm('PT Bebas Uji')
+  await sleep(300)
+  al = await alertText()
+  check('권한 화면 지점 미지정 staff: 지점 비우고 저장 → 저장 안 됨, 오류 문구', !(await storedRow('PT Bebas Uji')) && al.some((a) => a.text === RULES.id.branchRequired), al)
+  await pressEscape()
+
+  // user — 조회만
+  await openAs(PERSONAS.user)
+  u = await uiOf()
+  check('권한 화면 user: 등록 버튼·지점 필터·로그/회원 탭 없음', u.add === 0 && !u.filter && u.tabs.length === 4, u)
+
+  // KO 문구 + 모바일 320·390 넘침
+  for (const [w, h] of [[320, 700], [390, 844]]) {
+    await viewport(w, h)
+    await openAs(PERSONAS.free, '', 'ko')
+    await openAdd('ko')
+    await submitForm('PT KO Uji')
+    await sleep(300)
+    al = await alertText()
+    const o = await evaluate('overflow()')
+    check(`권한 화면 ${w} KO 지점 미지정 staff: 오류 문구(KO "${RULES.ko.branchRequired}") 화면 안, 가로 넘침 없음`, al.some((a) => a.text === RULES.ko.branchRequired && a.ok) && noOverflow(o), { al, o })
+    await pressEscape()
+    await openAs(PERSONAS.srg, '', 'id')
+    u = await uiOf()
+    await openAdd()
+    f = await formState()
+    const o2 = await evaluate('overflow()')
+    check(`권한 화면 ${w} SRG staff: SRG 실적만·지점 고정 폼, 가로 넘침 없음`, same(u.rows.filter((x) => x), ownInst('SRG')) && f?.branch === 'SRG' && f.disabled && noOverflow(u.o) && noOverflow(o2), { rows: u.rows, f, o: u.o, o2 })
+    await pressEscape()
+  }
+}
+
+async function memberBranchUi() {
+  for (const [w, h] of [[1440, 900], [390, 844]]) {
+    await viewport(w, h)
+    await openAs(PERSONAS.admin, '?tab=members')
+    await waitFor(`!!document.querySelector('[data-member-branch]')`, 5000)
+    const m = await evaluate(`(() => { const s = [...document.querySelectorAll('[data-member-branch]')]; return { n: s.length, options: s[0] ? [...s[0].options].map((o) => o.value) : [], h: s[0] ? Math.round(s[0].getBoundingClientRect().height) : 0, header: [...document.querySelectorAll('main thead th')].map((x) => x.textContent.trim()), o: overflow() }; })()`)
+    check(`권한 회원관리 ${w}: 행마다 지점 선택(전 지점 + 7개 지점·거점), 지점 열, 가로 넘침 없음${w < 800 ? `, 높이 ${MIN_TARGET}px 이상` : ''}`, m.n === 4 && same(m.options, ['', ...ALL_BRANCHES]) && m.header.includes('Cabang') && noOverflow(m.o) && (w > 800 || m.h >= MIN_TARGET), m)
+  }
+  await viewport(1440, 900)
+  await evaluate(`(window.confirm = () => true, setSelect('[data-member-branch="mock-user-2"]', 'SRG'))`)
+  await sleep(400)
+  const after = await api('GET', '/mobil-press/members')
+  const firman = after.body?.find((x) => x.userId === 'mock-user-2')
+  check('권한 회원관리: Firman 지점을 SRG 로 지정 → 저장(PATCH role+branchCode)', firman?.branchCode === 'SRG' && firman.role === 'staff', firman)
+  await evaluate(`[...document.querySelectorAll('main button')].find((b) => vis(b) && ['Tambah Akun', '계정 등록'].some((t) => b.textContent.trim().includes(t)))?.click(), true`)
+  await waitFor(`!!document.querySelector('[role=dialog] #memberBranch')`)
+  const mf = await evaluate(`[...(document.querySelector('[role=dialog] #memberBranch')?.options ?? [])].map((o) => o.value)`)
+  check('권한 회원관리: 계정 등록 폼에 지점 선택(빈 값 = 전 지점)', same(mf, ['', ...ALL_BRANCHES]), mf)
+  await pressEscape()
+}
+
+// 정적 점검 — SQL(문법 개요·정책 대상·역할 조건), Code.gs, branches.ts ↔ DB 값
+function staticChecks() {
+  const read = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '')
+  const strip = (sql) => sql.split('\n').map((l) => l.replace(/--.*$/, '')).join('\n')
+  // 1) branches.ts 상수 = 카드 2 SQL·schema.sql 의 insert 값
+  const ts = read('src/lib/branches.ts')
+  const tsBranches = [...ts.matchAll(/\{\s*code:\s*'(\w+)',\s*nameKo:\s*'([^']*)',\s*nameId:\s*'([^']*)',\s*kind:\s*'(\w+)'/g)].map((m) => m.slice(1).join('|'))
+  const tsVehicles = [...ts.matchAll(/\{\s*code:\s*'(MP\d+)',\s*branchCode:\s*'(\w+)',\s*siteCode:\s*'(\w*)',\s*label:\s*'([^']*)'/g)].map((m) => m.slice(1).join('|'))
+  const sqlRows = (sql) => ({
+    branches: [...sql.matchAll(/\('(\w+)',\s*'([^']*)',\s*'([^']*)',\s*'(branch|site|hq)'\)/g)].map((m) => m.slice(1).map((x) => x.trim()).join('|')),
+    vehicles: [...sql.matchAll(/\('(MP\d+)',\s*'(\w+)',\s*(?:'(\w*)'|null),\s*'([^']*)'\)/g)].map((m) => [m[1], m[2], m[3] ?? '', m[4]].join('|')),
+  })
+  const card2 = sqlRows(read('sql/2026-11-27_branch_vehicle.sql'))
+  const schemaRows = sqlRows(read('db/schema.sql'))
+  check('정적: branches.ts 지점·차량 상수 = 카드 2 SQL·db/schema.sql insert 값', tsBranches.length === 7 && tsVehicles.length === 2 && same(tsBranches, card2.branches) && same(tsBranches, schemaRows.branches) && same(tsVehicles, card2.vehicles) && same(tsVehicles, schemaRows.vehicles), { tsBranches, card2, schemaRows, tsVehicles })
+
+  // 2) 새 SQL 파일
+  const raw = read('sql/2026-11-27_branch_scope.sql')
+  const sql = strip(raw).toLowerCase().replace(/\s+/g, ' ')
+  const stmts = sql.split(/;(?![^$]*\$\$)/).map((x) => x.trim()).filter(Boolean)
+  const has = (re) => re.test(sql)
+  const parensOk = stmts.every((st) => [...st].reduce((n, c) => (n < 0 ? n : n + (c === '(' ? 1 : c === ')' ? -1 : 0)), 0) === 0)
+  check('정적 SQL: 파일 있음, begin/commit 1쌍, 문장마다 괄호 짝', !!raw && (sql.match(/\bbegin;/g) ?? []).length === 1 && (sql.match(/\bcommit;/g) ?? []).length === 1 && parensOk, { exists: !!raw, statements: stmts.length, parensOk })
+  check('정적 SQL: user_roles.branch_code text null FK(branches)', has(/alter table public\.user_roles add column if not exists branch_code text references public\.branches ?\(code\)/), null)
+  const fn = sql.match(/create or replace function public\.can_access_branch\(b text\)[^$]*\$\$(.*?)\$\$/)
+  check('정적 SQL: can_access_branch(b) security definer·search_path 고정, admin·지점 미지정 전체, 아니면 본인 지점', !!fn && /security definer/.test(sql.slice(sql.indexOf('can_access_branch'), sql.indexOf('can_access_branch') + 400)) && /set search_path = public/.test(sql) && /is_admin\(\)/.test(fn[1]) && /branch_code is null/.test(fn[1]) && /branch_code = b/.test(fn[1]) && /auth\.user_id\(\)/.test(fn[1]), fn?.[1])
+  for (const t of ['installations', 'customers']) {
+    const sel = has(new RegExp(`create policy ${t}_select on public\\.${t} for select to authenticated using \\(public\\.can_access_branch\\(branch_code\\)\\)`))
+    const ins = has(new RegExp(`create policy ${t}_insert on public\\.${t} for insert to authenticated with check \\(public\\.is_staff\\(\\) and public\\.can_access_branch\\(branch_code\\)\\)`))
+    const upd = has(new RegExp(`create policy ${t}_update on public\\.${t} for update to authenticated using \\(public\\.is_staff\\(\\) and public\\.can_access_branch\\(branch_code\\)\\) with check \\(public\\.is_staff\\(\\) and public\\.can_access_branch\\(branch_code\\)\\)`))
+    const del = has(new RegExp(`create policy ${t}_delete on public\\.${t} for delete to authenticated using \\(public\\.is_admin\\(\\)\\)`))
+    check(`정적 SQL: ${t} 정책 — select can_access_branch / insert·update is_staff AND can_access_branch(USING·WITH CHECK) / delete is_admin`, sel && ins && upd && del, { sel, ins, upd, del })
+  }
+  check('정적 SQL: customers.branch_code FK + 기존 고객 JBD 백필(UPDATE 는 이 1문장뿐)', has(/alter table public\.customers add column if not exists branch_code text references public\.branches ?\(code\)/) && has(/update public\.customers set branch_code = 'jbd' where branch_code is null/) && (sql.match(/\bupdate public\./g) ?? []).length === 1, null)
+  check('정적 SQL: audit_logs 조회 is_admin() 전용', has(/create policy audit_logs_select on public\.audit_logs for select to authenticated using \(public\.is_admin\(\)\)/), null)
+  const view = sql.match(/create view public\.user_accounts as (.*?)(;|$)/)
+  check('정적 SQL: user_accounts 뷰 재생성 — branch_code 포함, is_admin() 게이트, select 권한 재부여', !!view && /branch_code/.test(view[1]) && /where public\.is_admin\(\)/.test(view[1]) && has(/grant select on public\.user_accounts to authenticated/), view?.[1]?.slice(0, 200))
+  const rls = ['branches', 'vehicles'].every((t) => has(new RegExp(`alter table public\\.${t} enable row level security`)) && has(new RegExp(`create policy ${t}_select on public\\.${t} for select to authenticated using \\(true\\)`)) && has(new RegExp(`create policy ${t}_write_admin on public\\.${t} for all to authenticated using \\(public\\.is_admin\\(\\)\\) with check \\(public\\.is_admin\\(\\)\\)`)))
+  check('정적 SQL: branches·vehicles RLS 활성 + authenticated 읽기(using true) + 쓰기 admin 만', rls, null)
+  check('정적 SQL: budget_entries 정책은 건드리지 않음', !/budget_entries/.test(sql), null)
+  const drops = stmts.filter((st) => /^drop /.test(st))
+  check('정적 SQL: 본문 DELETE 없음, DROP 은 정책 재생성·뷰 재생성용(drop policy/view if exists)만', !/\bdelete from\b/.test(sql) && drops.every((d) => /^drop (policy if exists \w+ on public\.\w+|view if exists public\.user_accounts)$/.test(d)), drops)
+  check('정적 SQL: 되돌리기 SQL 주석 포함', /되돌리기/.test(raw) && /-- *drop function if exists public\.can_access_branch/.test(raw.toLowerCase()), null)
+  // 3) schema.sql 반영
+  const sch = strip(read('db/schema.sql')).toLowerCase().replace(/\s+/g, ' ')
+  check('정적 schema.sql: can_access_branch·customers/user_roles branch_code·audit_logs is_admin·branches RLS 반영', /function public\.can_access_branch\(b text\)/.test(sch) && /using \(public\.can_access_branch\(branch_code\)\)/.test(sch) && /audit_logs_select on public\.audit_logs for select to authenticated using \(public\.is_admin\(\)\)/.test(sch) && /alter table public\.branches enable row level security/.test(sch) && /user_roles[^;]*branch_code text references public\.branches/.test(sch), null)
+  // 4) Apps Script — 본인 user_id 필터, REQUIRE_ROLE_CHECK 값 유지
+  const gs = read('apps-script/Code.gs')
+  const rr = gs.slice(gs.indexOf('function requireRole_'), gs.indexOf('function requireRole_') + 1500)
+  check('정적 Code.gs: requireRole_ 가 user_id=eq.<jwt sub> 로 필터, REQUIRE_ROLE_CHECK = false 유지', /user_id=eq\.'\s*\+\s*encodeURIComponent\(/.test(rr) && (/\.sub\b/.test(rr) || (/jwtSub_\(authToken\)/.test(rr) && /payload\.sub\b/.test(gs))) && /(?:var|const|let) REQUIRE_ROLE_CHECK = false;/.test(gs), rr.slice(0, 300))
+  // 5) 문서
+  const roles = read('docs/ROLES.md')
+  check('정적 ROLES.md: 역할 × 지점 범위 × 동작 매트릭스 표', /\|\s*역할\s*\|\s*지점 범위\s*\|/.test(roles), null)
+}
+
 async function run() {
   // 390 — Laporan Kerja
   await mobileInstallations(390, 844, '390')
@@ -777,6 +1070,12 @@ async function run() {
   // 지점·거점·서비스 차량
   await branchVehiclePc()
   for (const [w, h] of [[320, 700], [390, 844]]) for (const lang of ['id', 'ko']) await branchVehicleMobile(w, h, lang)
+
+  // 역할 × 지점 범위
+  await roleApiMatrix()
+  await roleUiMatrix()
+  await memberBranchUi()
+  staticChecks()
 
   check('loopback 외 요청 없음', foreignRequests.length === 0, foreignRequests)
 }

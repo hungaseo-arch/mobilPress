@@ -19,6 +19,7 @@ export const seedCustomers: CustomerForm[] = [
     insight: 'Masalah ketebalan soket pada pekerjaan pertama, lalu diperbaiki dengan set soket 24pcs baru.',
     status: 'active',
     lastVisitDate: '2026-06-29',
+    branchCode: 'JBD',
   },
   {
     companyName: 'PT. Hankook Tire Indonesia',
@@ -32,6 +33,7 @@ export const seedCustomers: CustomerForm[] = [
     insight: 'Pengerjaan 28*9-15 dan 6.50-10. Durasi kerja bervariasi tergantung kondisi velg.',
     status: 'active',
     lastVisitDate: '2026-07-06',
+    branchCode: 'JBD',
   },
 ]
 

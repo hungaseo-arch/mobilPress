@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { isNeonConfigured } from '@/lib/neon-config'
 import { dataMode } from '@/lib/api'
+import { readMockPersona } from '@/lib/mock-persona'
 import type { AuthUser } from '@/lib/neon-auth'
 import type { UserRole } from '@/lib/types'
 
@@ -11,18 +12,36 @@ export const authEnabled = dataMode === 'neon' && isNeonConfigured
 
 export const currentUser = ref<AuthUser | null>(null)
 
+/** mock 모드에서 역할·지점을 흉내 낼 때의 값(src/lib/mock-persona.ts). 없으면 null. */
+const mockPersona = readMockPersona()
+
+/** 역할 판정을 실제로 적용하는지 — 로그인 게이트(neon) 또는 mock 계정 흉내가 있을 때. */
+const roleEnforced = authEnabled || !!mockPersona
+
 /** DB 의 user_roles 테이블 기준 역할. 행이 없으면 'user'(조회 전용).
  *  외부에서는 직접 변경하지 말고 canEdit/canDelete 를 사용하세요. */
-const userRole = ref<UserRole>('user')
+const userRole = ref<UserRole>(mockPersona?.role ?? 'user')
+
+/** DB 의 user_roles.branch_code — '' 는 전 지점(지점 미지정 기존 계정 포함). */
+const userBranchCode = ref<string>(mockPersona?.branchCode ?? '')
 
 /** 데이터 입력/수정 가능 여부 (staff 이상). mock/proxy 모드에서는 항상 허용. */
-export const canEdit = computed(() => !authEnabled || userRole.value !== 'user')
+export const canEdit = computed(() => !roleEnforced || userRole.value !== 'user')
 
 /** 데이터 삭제 가능 여부 (admin 만). mock/proxy 모드에서는 항상 허용. */
-export const canDelete = computed(() => !authEnabled || userRole.value === 'admin')
+export const canDelete = computed(() => !roleEnforced || userRole.value === 'admin')
 
 /** 로그 조회 등 관리자 전용 화면 노출 여부. mock/proxy 모드에서는 항상 허용. */
-export const isAdmin = computed(() => !authEnabled || userRole.value === 'admin')
+export const isAdmin = computed(() => !roleEnforced || userRole.value === 'admin')
+
+/** 계정의 담당 지점 코드. '' 면 전 지점. admin 은 값이 있어도 전 지점으로 봅니다(DB can_access_branch 와 같음). */
+export const userBranch = computed(() => (roleEnforced && userRole.value !== 'admin' ? userBranchCode.value : ''))
+
+/** 지점 계정 여부 — true 면 서버(RLS)가 자기 지점 행만 돌려주고, 등록·수정 폼의 지점이 고정됩니다. */
+export const isBranchScoped = computed(() => !!userBranch.value)
+
+/** mock 계정 흉내의 사용자 id — 회원관리 '본인' 행 판정용. 흉내가 없으면 ''. */
+export const mockUserId = mockPersona?.userId ?? ''
 
 /** 조회 전용(user) 계정 화면 마스킹 스위치. 2026-11-20 사용자 요청으로 해제(false) —
  *  true 로 되돌리면 금액·고객명·위치 가림이 이전과 같이 다시 적용됩니다. */
@@ -31,10 +50,10 @@ const MASK_USER_ROLE = false
 /** 민감 정보(금액·고객명·위치) 마스킹 여부 — 조회 전용(user) 계정에만 적용합니다.
  *  실제 가림 처리는 src/lib/mask.ts 의 helper 를 통해 화면에서 이뤄집니다.
  *  mock/proxy 모드(로그인 게이트 없음)에서는 마스킹하지 않습니다. */
-export const maskSensitive = computed(() => MASK_USER_ROLE && authEnabled && userRole.value === 'user')
+export const maskSensitive = computed(() => MASK_USER_ROLE && roleEnforced && userRole.value === 'user')
 
 /** 현재 역할. 로그인 게이트가 꺼진 mock/proxy 모드에서는 admin 으로 간주합니다. */
-export const role = computed<UserRole>(() => (authEnabled ? userRole.value : 'admin'))
+export const role = computed<UserRole>(() => (roleEnforced ? userRole.value : 'admin'))
 
 // ── 작업보고서(스캔 PDF) 권한 정책 ──────────────────────────
 // 정책을 바꿀 때는 아래 표만 수정하면 화면 전체에 반영됩니다.
@@ -71,6 +90,7 @@ export async function refreshUser(): Promise<void> {
   const { getCurrentUser, getNeonClient } = await import('@/lib/neon-auth')
   currentUser.value = await getCurrentUser()
   userRole.value = 'user'
+  userBranchCode.value = ''
   if (!currentUser.value) return
   // 역할 조회는 기다리지 않습니다. currentUser 가 채워지는 즉시 AuthGate 가 HomeView 를 띄워
   // 데이터 로드(loadData)와 user_roles 조회가 병렬로 진행되고, 결과가 오면 canEdit/isAdmin 이
@@ -83,7 +103,17 @@ export async function refreshUser(): Promise<void> {
 async function loadRole(client: NonNullable<ReturnType<typeof import('@/lib/neon-auth').getNeonClient>>, userId: string) {
   // 반드시 본인 user_id 로 필터합니다. admin 은 RLS(user_roles_select_admin)로 전체 행이
   // 보이므로, 필터 없이 첫 행을 읽으면 남의 역할을 자기 역할로 오인합니다.
-  const { data, error } = await client.from('user_roles').select('role').eq('user_id', userId).limit(1)
+  // branch_code 는 sql/2026-11-27_branch_scope.sql 로 추가되는 컬럼입니다. 앱이 SQL 보다 먼저 배포돼
+  // 컬럼이 없으면(42703) 역할만 다시 읽어 기존처럼 전 지점으로 동작합니다.
+  let { data, error }: { data: unknown; error: { message?: string } | null } = await client
+    .from('user_roles')
+    .select('role, branch_code')
+    .eq('user_id', userId)
+    .limit(1)
+  if (error && /branch_code/.test(error.message ?? '')) {
+    console.warn('[auth-state] user_roles.branch_code 없음 — 지점 범위 SQL 미적용으로 보고 전 지점으로 동작합니다.')
+    ;({ data, error } = await client.from('user_roles').select('role').eq('user_id', userId).limit(1))
+  }
   // 응답이 오기 전에 로그아웃/재로그인됐다면 다른 사용자의 결과이므로 버립니다.
   if (currentUser.value?.id !== userId) return
   if (error) {
@@ -93,8 +123,9 @@ async function loadRole(client: NonNullable<ReturnType<typeof import('@/lib/neon
     console.error('[auth-state] user_roles 조회 실패:', error)
     return
   }
-  const role = (data as { role?: string }[] | null)?.[0]?.role
-  if (role === 'admin' || role === 'staff') userRole.value = role
+  const row = (data as { role?: string; branch_code?: string | null }[] | null)?.[0]
+  if (row?.role === 'admin' || row?.role === 'staff') userRole.value = row.role
+  userBranchCode.value = row?.branch_code ?? ''
 }
 
 export async function logout(): Promise<void> {
@@ -103,4 +134,5 @@ export async function logout(): Promise<void> {
   await signOut()
   currentUser.value = null
   userRole.value = 'user'
+  userBranchCode.value = ''
 }

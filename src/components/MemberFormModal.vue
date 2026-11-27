@@ -2,7 +2,8 @@
 import { reactive, ref } from 'vue'
 import { Eye, EyeOff } from 'lucide-vue-next'
 import BaseModal from '@/components/BaseModal.vue'
-import { t } from '@/lib/i18n'
+import { lang, t } from '@/lib/i18n'
+import { branches } from '@/lib/branches'
 import { USER_ROLES, type MemberCreateForm } from '@/lib/types'
 
 defineProps<{ saving: boolean }>()
@@ -13,7 +14,8 @@ const emit = defineEmits<{
 }>()
 
 // 기본 역할은 가입 기본값과 같은 조회 전용(user) — 권한을 넓히는 쪽은 admin 이 의식적으로 고르게 한다.
-const form = reactive<MemberCreateForm>({ name: '', email: '', password: '', role: 'user' })
+// 담당 지점 기본값은 '' (전 지점) — 지점 계정으로 만들 때만 고른다.
+const form = reactive<MemberCreateForm>({ name: '', email: '', password: '', role: 'user', branchCode: '' })
 
 // 초기 비밀번호는 관리자가 회원에게 직접 전달해야 하므로, 입력한 값을 확인할 수 있게 보기 전환을 둔다.
 const showPassword = ref(false)
@@ -68,6 +70,14 @@ const labelClass = 'mb-1.5 block text-xs font-medium text-muted-foreground'
         <select id="memberRole" v-model="form.role" :class="inputClass">
           <option v-for="r in USER_ROLES" :key="r" :value="r">{{ t(`role.${r}`) }}</option>
         </select>
+      </div>
+      <div>
+        <label :class="labelClass" for="memberBranch">{{ t('member.branch') }}</label>
+        <select id="memberBranch" v-model="form.branchCode" :class="inputClass">
+          <option value="">{{ t('member.branchAll') }}</option>
+          <option v-for="b in branches" :key="b.code" :value="b.code">{{ b.code }} · {{ lang === 'ko' ? b.nameKo : b.nameId }}</option>
+        </select>
+        <p class="mt-1 text-xs text-muted-foreground">{{ t('member.branchHint') }}</p>
       </div>
       <p class="text-xs text-muted-foreground">{{ t('member.add.note') }}</p>
 

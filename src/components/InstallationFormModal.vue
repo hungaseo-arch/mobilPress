@@ -5,9 +5,9 @@ import BaseModal from '@/components/BaseModal.vue'
 import ReportUploadField from '@/components/ReportUploadField.vue'
 import { emptyInstallation } from '@/data/seed'
 import { deleteReport } from '@/lib/drive-report'
-import { maskSensitive } from '@/lib/auth-state'
+import { isBranchScoped, maskSensitive, userBranch } from '@/lib/auth-state'
 import { mapsUrl, workersFor } from '@/lib/format'
-import { activeVehicles, findVehicle, workBranches, workSites } from '@/lib/branches'
+import { activeVehicles, findBranch, findVehicle, workBranches, workSites } from '@/lib/branches'
 import { MASKED, maskedName, maskedValue } from '@/lib/mask'
 import { lang, t } from '@/lib/i18n'
 import type { Installation, InstallationForm } from '@/lib/types'
@@ -61,8 +61,16 @@ const form = reactive<InstallationForm>(
         discountRate: props.editing.discountRate,
         receivedAmount: props.editing.receivedAmount,
       }
-    : { ...emptyInstallation },
+    : {
+        ...emptyInstallation,
+        // 지점 계정: 지점은 자기 지점으로 고정, 요청고객은 기본값 없이 직접 입력(필수)
+        ...(isBranchScoped.value ? { branchCode: userBranch.value, distributor: '' } : {}),
+      },
 )
+// 지점이 비어 있던 기존 행(지점 구분 도입 전 실적)을 연 경우 — 저장하려면 지점을 채우도록 안내
+const legacyUnassigned = Boolean(props.editing) && !props.editing!.branchCode
+const branchError = ref(false)
+watch(() => form.branchCode, (v) => { if (v) branchError.value = false })
 
 // 저장 전에 취소하면, 이번 편집 세션 중 새로 업로드된(기존에 없던) 보고서는
 // Drive에 고아 파일로 남지 않도록 함께 삭제합니다.
@@ -202,15 +210,18 @@ function captureCurrentLocation() {
 
 // 지점·거점·서비스 차량 — 차량을 고르면 그 차량의 지점·거점을 채우고,
 // 지점을 다른 곳으로 바꾸면 그 지점 차량이 아닌 선택은 해제합니다.
+// 지점 계정은 자기 지점 하나만(선택 불가) — KRG 같은 거점 코드 계정도 그 코드로 고정합니다.
 const branchOptions = computed(() =>
-  workBranches.map((b) => ({ value: b.code, label: `${b.code} · ${lang.value === 'ko' ? b.nameKo : b.nameId}` })),
+  (isBranchScoped.value ? [findBranch(userBranch.value) ?? { code: userBranch.value, nameKo: userBranch.value, nameId: userBranch.value }] : workBranches).map(
+    (b) => ({ value: b.code, label: `${b.code} · ${lang.value === 'ko' ? b.nameKo : b.nameId}` }),
+  ),
 )
 const siteOptions = computed(() =>
   workSites.map((b) => ({ value: b.code, label: `${b.code} · ${lang.value === 'ko' ? b.nameKo : b.nameId}` })),
 )
 // 차량 라벨('1호차')은 한국어 데이터라 ID 화면에서는 코드와 소속 지점만 보여줍니다.
 const vehicleOptions = computed(() =>
-  activeVehicles.map((v) => ({
+  activeVehicles.filter((v) => !isBranchScoped.value || v.branchCode === userBranch.value).map((v) => ({
     value: v.code,
     label: lang.value === 'ko' ? `${v.code} · ${v.label} (${v.branchCode})` : `${v.code} (${v.branchCode})`,
   })),
@@ -218,7 +229,8 @@ const vehicleOptions = computed(() =>
 function onVehicleChange() {
   const v = findVehicle(form.vehicleCode)
   if (!v) return
-  form.branchCode = v.branchCode
+  // 지점 계정은 지점을 바꾸지 않습니다(차량 목록도 자기 지점 차량만)
+  if (!isBranchScoped.value) form.branchCode = v.branchCode
   form.siteCode = v.siteCode
 }
 function onBranchChange() {
@@ -272,6 +284,11 @@ function onOdometerChange(files: { fileId: string; fileName: string }[]) {
 
 function onSubmit() {
   if (!form.customerName.trim()) return
+  // 지점 필수 — 신규·수정 모두(기존 미배정 행도 수정 저장 시 지점을 채워야 함)
+  if (!form.branchCode) {
+    branchError.value = true
+    return
+  }
   emit('submit', {
     ...form,
     worker: selectedWorkers.value.map((v) => v.trim()).filter(Boolean).join(', '),
@@ -301,10 +318,22 @@ const labelClass = 'mb-1.5 block text-xs font-medium text-muted-foreground'
         </div>
         <div>
           <label :class="labelClass" for="branchCode">{{ t('unit.branch') }}</label>
-          <select id="branchCode" v-model="form.branchCode" :class="inputClass" @change="onBranchChange">
-            <option value="">{{ t('unit.unassigned') }}</option>
+          <select
+            id="branchCode"
+            v-model="form.branchCode"
+            :class="[inputClass, 'disabled:cursor-not-allowed disabled:opacity-70']"
+            :disabled="isBranchScoped"
+            :aria-invalid="branchError"
+            aria-describedby="branchCode-msg"
+            @change="onBranchChange"
+          >
+            <option v-if="!isBranchScoped" value="">{{ t('unit.unassigned') }}</option>
             <option v-for="o in branchOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
           </select>
+          <div id="branchCode-msg">
+            <p v-if="branchError" role="alert" class="mt-1 text-xs font-medium text-destructive">{{ t('form.branchRequired') }}</p>
+            <p v-else-if="legacyUnassigned && !form.branchCode" data-hint="branch-fill" class="mt-1 text-xs text-muted-foreground">{{ t('form.branchFillHint') }}</p>
+          </div>
         </div>
         <div>
           <label :class="labelClass" for="vehicleCode">{{ t('unit.vehicle') }}</label>
@@ -322,7 +351,7 @@ const labelClass = 'mb-1.5 block text-xs font-medium text-muted-foreground'
         </div>
         <div>
           <label :class="labelClass" for="distributor">{{ t('form.distributor') }}</label>
-          <input id="distributor" v-model="distributorText" :class="inputClass" />
+          <input id="distributor" v-model="distributorText" :class="inputClass" :required="isBranchScoped" />
         </div>
         <div>
           <label :class="labelClass" for="customerName">{{ t('form.customerName') }}</label>
@@ -428,6 +457,7 @@ const labelClass = 'mb-1.5 block text-xs font-medium text-muted-foreground'
             <button
               v-for="name in operationTeam"
               :key="name"
+              :data-worker="name"
               type="button"
               class="inline-flex h-8 items-center rounded-md border px-3 text-sm transition-colors"
               :class="

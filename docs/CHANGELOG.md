@@ -2,6 +2,29 @@
 
 주요 코드 변경 내용과 주요사항을 기록합니다. 최신 항목이 위에 옵니다.
 
+## 2026-11-27 — 지점 범위 권한: 서버 RLS + 화면 일치 (카드 mp-smg-03)
+
+**근거.** 스마랑(SRG) 가동 전, 지점 계정이 다른 지점 실적·고객을 보거나 고칠 수 있었습니다(화면 필터만 있고 서버 정책은 전원 조회).
+감사 로그도 로그인 사용자 전원이 조회할 수 있어 다른 지점 데이터가 이력으로 노출됐습니다.
+
+- **SQL** `sql/2026-11-27_branch_scope.sql` (작성만, 미실행 — 카드 2 SQL 선행): `user_roles.branch_code`(FK, null = 전 지점),
+  `can_access_branch(b)` security definer, installations·customers 조회 = `can_access_branch`, 입력·수정 = `is_staff() and can_access_branch`
+  (수정은 USING·WITH CHECK 양쪽 — 다른 지점으로 옮기기 차단), 삭제 = `is_admin()` 유지. `customers.branch_code` 추가 + 기존 고객 JBD 백필
+  (UPDATE 는 이 1문장뿐). `audit_logs` 조회 admin 전용. `user_accounts` 뷰에 `branch_code`(drop·재생성, 게이트·grant 유지).
+  `branches`·`vehicles` RLS 켬(읽기 전용, 쓰기 admin). `budget_entries` 변경 없음. 되돌리기 SQL 은 파일 끝 주석. `db/schema.sql` 반영.
+  **배포 순서: 카드 2 SQL → 이 SQL → Data API 스키마 캐시 새로고침 → 앱 배포.**
+- 앱: `auth-state` 가 `branch_code` 를 읽어 `userBranch`·`isBranchScoped` 제공(컬럼이 없으면 역할만 다시 읽어 전 지점으로 동작).
+  지점 필터는 admin 만. 실적·고객 폼의 지점은 저장 시 필수(ID/KO 안내) — 지점 계정은 자기 지점 고정, admin·지점 미지정 계정은 직접 선택.
+  지점이 빈 기존 행은 그대로 두고 수정 때 채우라는 안내. 지점 계정의 새 실적은 요청고객 빈 칸(필수), 작업자 버튼은 `workersFor` 명단,
+  차량은 자기 지점 차량만.
+- 회원관리: 지점 열(`select[data-member-branch]`, 모바일 44px)과 계정 등록 창의 담당 지점. `setUserRole` 이 `branch_code` 를 함께 저장.
+- mock: `localStorage['mobilpress-mock-persona'] = {role, branchCode}` 로 계정을 흉내 내고 mock API 가 RLS 와 같은 허용·거부(404/403)를 돌려줌.
+  persona 가 없으면 기존처럼 admin·전 지점.
+- Apps Script `requireRole_`: `user_id=eq.<JWT sub>` 필터(admin 은 다른 계정 행도 보여 첫 행이 남의 역할일 수 있었음). `REQUIRE_ROLE_CHECK` 값 유지(false).
+- 문서: `docs/ROLES.md` 에 역할 × 지점 범위 × 동작 표, 담당 지점 지정 SQL.
+- 테스트(`tests/mobile-cards.mjs`): admin·SRG staff·KRG staff·지점 미지정 staff·user 허용/거부 매트릭스(mock API·화면), 회원관리 지점 UI,
+  RLS SQL·schema.sql·Code.gs·ROLES.md 정적 검사, branches.ts 상수 = SQL insert 값. RED 186/268, GREEN 268/268.
+
 ## 2026-11-27 — 장착 실적에 지점·거점·서비스 차량 구분 (카드 mp-smg-02)
 
 **근거.** 실적이 어느 지점·차량에서 나왔는지 구분할 수 없었습니다. 지점 JBD SUB SRG TKG BPN, 본사 JKT, 거점 KRG,

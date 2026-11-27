@@ -15,7 +15,7 @@ import PeriodFilter from '@/components/PeriodFilter.vue'
 import InstallationsEmptyState from '@/components/InstallationsEmptyState.vue'
 import { usePagination } from '@/lib/pagination'
 import type { Customer, CustomerForm, Installation, InstallationForm } from '@/lib/types'
-import { UNASSIGNED, activeVehicles, unitText, workBranches } from '@/lib/branches'
+import { UNASSIGNED, activeVehicles, findBranch, unitText, workBranches } from '@/lib/branches'
 
 // 탭 전환/모달 오픈 시점에만 로드되는 컴포넌트 — 초기 번들에서 분리.
 const CustomerFormModal = defineAsyncComponent(() => import('@/components/CustomerFormModal.vue'))
@@ -69,7 +69,8 @@ const pickFilter = (key: string, allowed: string[]) => {
   const v = activeTab.value === 'installations' ? (urlParams.get(key) ?? '') : ''
   return allowed.includes(v) ? v : ''
 }
-store.branchFilter = pickFilter('branch', BRANCH_FILTER_VALUES)
+// 지점 필터는 admin 전용 — 다른 계정은 URL 의 branch 값도 무시합니다(서버 RLS 가 이미 지점 범위로 거름).
+store.branchFilter = isAdmin.value ? pickFilter('branch', BRANCH_FILTER_VALUES) : ''
 store.vehicleFilter = pickFilter('vehicle', VEHICLE_FILTER_VALUES)
 
 // 검색창이 없는 탭으로 옮기면 검색어를 비웁니다(보이지 않는 필터가 남지 않도록).
@@ -238,7 +239,7 @@ const breakdownGroups = computed(() => [
     key: 'branch',
     title: t('unit.byBranch'),
     rows: store.breakdownByBranch.map((r) => {
-      const b = workBranches.find((x) => x.code === r.key)
+      const b = findBranch(r.key)
       return { ...r, label: b ? `${b.code} · ${lang.value === 'ko' ? b.nameKo : b.nameId}` : t('unit.unassigned') }
     }),
   },
@@ -819,7 +820,7 @@ onMounted(() => {
 
         <!-- 지점·차량 필터 (장착 실적) — 모바일은 터치 영역 44px, sm 이상은 툴바와 같은 36px -->
         <div v-if="activeTab === 'installations' && !store.loadError" class="-mt-2 mb-5 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-4">
-          <div class="min-w-0 sm:flex sm:items-center sm:gap-2">
+          <div v-if="isAdmin" class="min-w-0 sm:flex sm:items-center sm:gap-2">
             <label for="filter-branch" class="mb-1 block text-xs font-medium text-muted-foreground sm:mb-0">{{ t('unit.branch') }}</label>
             <select id="filter-branch" v-model="store.branchFilter" :class="filterSelectClass">
               <option value="">{{ t('unit.allBranches') }}</option>

@@ -15,6 +15,47 @@ Neon 콘솔 → **SQL Editor** 에서 실행합니다.
 
 권한 변경 후 앱을 **새로고침**하면 반영됩니다.
 
+## 지점 범위 (2026-11-27, 카드 mp-smg-03)
+
+`user_roles.branch_code` 로 계정의 담당 지점을 정합니다. **null = 전 지점**(기존 계정은 모두 null 로 시작해 그대로 동작).
+값이 있으면 그 지점의 장착 실적(`installations`)·고객(`customers`)만 조회·등록·수정할 수 있고, 서버 RLS 가
+`public.can_access_branch(branch_code)` 로 다시 검증합니다(화면 우회 호출도 거부). 마이그레이션: `sql/2026-11-27_branch_scope.sql`.
+
+| 역할 | 지점 범위 | 실적·고객 조회 | 등록 | 수정 | 다른 지점으로 옮기기 | 삭제 | 예산 집행 | 감사 로그·접속 기록·회원관리 | 화면 지점 필터 | 폼 지점 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| admin | 항상 전 지점(branch_code 무시) | 전 지점 + 미배정 | ✅ 아무 지점 | ✅ | ✅ | ✅ | 조회·등록·수정·삭제 | ✅ | ✅ | 필수 선택 |
+| staff | null (지점 미지정) | 전 지점 + 미배정 | ✅ 아무 지점 | ✅ | ✅ | ❌ | 조회·등록·수정 | ❌ | ❌ | 필수 선택 |
+| staff | 예: `SRG` | SRG 만 (미배정 안 보임) | SRG 만 | SRG 행만 | ❌ (403) | ❌ | 조회·등록·수정(지점 범위 없음) | ❌ | ❌ | SRG 고정 |
+| staff | 거점 예: `KRG` | `branch_code = 'KRG'` 인 행만 | KRG 만 | KRG 행만 | ❌ | ❌ | 조회·등록·수정 | ❌ | ❌ | KRG 고정 |
+| user | null 또는 행 없음 | 전 지점 + 미배정 | ❌ | ❌ | ❌ | ❌ | 조회 | ❌ | ❌ | (폼 없음) |
+| user | 예: `SRG` | SRG 만 | ❌ | ❌ | ❌ | ❌ | 조회 | ❌ | ❌ | (폼 없음) |
+
+- **지점은 저장할 때 필수입니다.** 지점 계정은 자기 지점으로 고정, admin·지점 미지정 계정은 직접 골라야 합니다.
+  지점이 비어 있는 기존 행은 그대로 두되, 수정할 때 지점을 채우라는 안내가 뜨고 채워야 저장됩니다.
+- 지점 계정의 새 실적은 요청고객(기본값 `PT. Total Tire Bank`)이 빈 칸으로 시작해 직접 입력해야 합니다.
+  admin·지점 미지정 계정은 기본값을 유지합니다. 작업자 버튼은 그 지점 명단(`workersFor`)만 보입니다.
+- 감사 로그(`audit_logs`) 조회는 **admin 만**입니다(지점 계정이 이력으로 다른 지점 데이터를 보지 않도록).
+- 예산 집행(`budget_entries`)에는 지점 범위를 두지 않았습니다(기존 정책 그대로).
+- `branches`·`vehicles` 마스터: 로그인 사용자 읽기 전용, 쓰기 정책은 admin 만(grant 는 select 만 — 변경은 SQL Editor).
+- 거점(KRG)을 담당 지점으로 지정하면 실적의 `branch_code` 가 KRG 인 행만 해당합니다
+  (`site_code = 'KRG'` 인 JBD 실적은 포함되지 않음).
+
+### 담당 지점 지정
+
+앱: 회원관리 탭의 **지점(Cabang)** 선택 상자(확인 창 1회, 본인 행은 비활성). 계정 등록 창에서도 고를 수 있습니다.
+SQL Editor:
+
+```sql
+-- 지점 지정 (user_roles 행이 없으면 staff 로 새로 만들고, 있으면 역할은 두고 지점만 바꿈)
+insert into public.user_roles (user_id, role, branch_code)
+values ((select id::text from neon_auth."user" where email = '대상이메일'), 'staff', 'SRG')
+on conflict (user_id) do update set branch_code = excluded.branch_code;
+
+-- 전 지점으로 되돌리기
+update public.user_roles set branch_code = null
+where user_id = (select id::text from neon_auth."user" where email = '대상이메일');
+```
+
 ### 조회 전용(user) 마스킹 — 해제됨 (2026-11-20)
 
 > 2026-11-20 사용자 요청으로 `user` 역할 화면 마스킹을 모두 해제했습니다. 금액·고객명·위치가 그대로 보이고 고객명 검색도 가능합니다. 작업보고서 열람은 별도 정책(`REPORT_POLICY`)이라 그대로 막혀 있습니다. 다시 켜려면 `src/lib/auth-state.ts` 의 `MASK_USER_ROLE` 을 `true` 로 바꿉니다. 아래는 마스킹이 켜져 있을 때의 동작 기록입니다.

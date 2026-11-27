@@ -18,6 +18,8 @@ export interface CustomerForm {
   insight: string
   status: CustomerStatus
   lastVisitDate: string
+  /** 담당 지점 코드 (branches.code) — '' 는 미지정. 지점 계정은 자기 지점 고객만 조회·수정합니다 (카드 mp-smg-03) */
+  branchCode: string
 }
 
 export type InstallationStatus = 'completed' | 'pending' | 'cancelled'
@@ -163,6 +165,8 @@ export interface MemberCreateForm {
   email: string
   password: string
   role: UserRole
+  /** 담당 지점 (user_roles.branch_code) — '' 는 전 지점 */
+  branchCode: string
 }
 
 /** 회원관리 탭 행 — public.user_accounts 뷰 (admin 에게만 행이 보인다) */
@@ -171,6 +175,8 @@ export interface MemberAccount {
   email: string
   name: string
   role: UserRole
+  /** 담당 지점 (user_roles.branch_code) — '' 는 전 지점 */
+  branchCode: string
   /** 가입일 (ISO) */
   createdAt: string
   /** 최근 로그인 (ISO). 접속 기록이 없으면 빈 문자열 */

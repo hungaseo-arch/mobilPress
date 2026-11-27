@@ -7,6 +7,8 @@
 --   admin — 데이터 입력/수정/삭제 + 조회
 --   staff — 데이터 입력/수정 + 조회 (삭제 불가)
 --   user  — 데이터 조회만 (신규 가입자 기본값)
+-- 지점 범위(user_roles.branch_code, 2026-11-27 카드 3): null = 전 지점, 값이 있으면 그 지점의
+--   실적·고객만 조회·입력·수정. admin 은 항상 전 지점. 감사 로그 조회는 admin 만.
 -- 모든 입력/수정/삭제는 audit_logs 에 자동 기록됩니다.
 
 -- ─────────────────────────────────────────────
@@ -33,7 +35,8 @@ create table if not exists public.customers (
 -- ─────────────────────────────────────────────
 -- 1b. 지점·거점·서비스 차량 마스터 (sql/2026-11-27_branch_vehicle.sql 과 동일)
 --     코드는 IATA 우선, 예외 JBD·KRG. JKT 는 본사(hq) 전용 — 실적 선택지에서 제외.
---     RLS·grant 없음(권한 정책은 카드 3). 앱은 src/lib/branches.ts 상수를 씁니다.
+--     RLS: authenticated 읽기 전용, 쓰기 정책은 admin 만(5. RLS 참고, 카드 3 sql/2026-11-27_branch_scope.sql).
+--     앱은 src/lib/branches.ts 상수를 씁니다(값은 아래 insert 와 같아야 함 — tests/mobile-cards.mjs 정적 검사).
 -- ─────────────────────────────────────────────
 create table if not exists public.branches (
   code       text primary key,
@@ -64,6 +67,10 @@ insert into public.vehicles (code, branch_code, site_code, label) values
   ('MP01', 'JBD', 'KRG', '1호차'),
   ('MP02', 'SRG', null, '2호차')
 on conflict (code) do nothing;
+
+-- 고객 지점 (null = 미배정). branches 보다 먼저 만들어지는 customers 라 여기서 컬럼을 붙인다.
+-- 기존 고객 JBD 백필은 sql/2026-11-27_branch_scope.sql 에만 있습니다(새 설치에는 백필할 행이 없음).
+alter table public.customers add column if not exists branch_code text references public.branches (code);
 
 -- ─────────────────────────────────────────────
 -- 2. 타이어 장착 실적 (installations)
@@ -163,10 +170,12 @@ create trigger budget_entries_set_updated_at
 --        on conflict (user_id) do update set role = excluded.role;
 -- ─────────────────────────────────────────────
 create table if not exists public.user_roles (
-  user_id    text primary key,
-  role       text not null default 'user' check (role in ('admin', 'staff', 'user')),
-  created_at timestamptz not null default now()
+  user_id     text primary key,
+  role        text not null default 'user' check (role in ('admin', 'staff', 'user')),
+  branch_code text references public.branches (code),   -- 담당 지점 (null = 전 지점)
+  created_at  timestamptz not null default now()
 );
+alter table public.user_roles add column if not exists branch_code text references public.branches (code);
 
 -- 기존 테이블에 admin 역할 허용 (재실행 안전)
 alter table public.user_roles drop constraint if exists user_roles_role_check;
@@ -197,6 +206,23 @@ as $$
     where user_id = auth.user_id() and role = 'admin'
   )
 $$;
+
+-- 현재 요청 사용자가 지점 b 의 행에 접근 가능한지 (RLS 정책에서 사용).
+-- admin 이거나 담당 지점이 null(또는 user_roles 행 없음)이면 전 지점, 아니면 b = 본인 지점일 때만.
+-- 지점이 정해진 계정에는 지점 미배정(null) 행이 보이지 않는다.
+create or replace function public.can_access_branch(b text)
+returns boolean
+language sql stable security definer
+set search_path = public
+as $$
+  select public.is_admin()
+      or coalesce(
+           (select r.branch_code is null or coalesce(r.branch_code = b, false)
+              from public.user_roles r
+             where r.user_id = auth.user_id()),
+           true)
+$$;
+grant execute on function public.can_access_branch(text) to authenticated;
 
 -- ─────────────────────────────────────────────
 -- 4. 감사 로그 (audit_logs) — 입력/수정/삭제 자동 기록
@@ -345,6 +371,7 @@ create view public.user_accounts as
     u.email,
     u.name,
     coalesce(r.role, 'user') as role,
+    r.branch_code,
     u."createdAt"            as created_at,
     (select max(l.occurred_at)
        from public.access_logs l
@@ -355,7 +382,7 @@ create view public.user_accounts as
 
 -- ─────────────────────────────────────────────
 -- 5. RLS (Row Level Security)
---    조회: 로그인 사용자 전원 / 입력·수정: staff 이상 / 삭제: admin 만
+--    조회: 로그인 사용자 전원(customers·installations 는 담당 지점 범위) / 입력·수정: staff 이상 / 삭제: admin 만
 -- ─────────────────────────────────────────────
 alter table public.customers enable row level security;
 alter table public.installations enable row level security;
@@ -367,35 +394,39 @@ alter table public.audit_logs enable row level security;
 drop policy if exists customers_all on public.customers;
 drop policy if exists installations_all on public.installations;
 
--- customers: 조회는 전원, 쓰기는 staff
+-- customers: 조회는 담당 지점 범위, 쓰기는 staff + 담당 지점(USING·WITH CHECK — 다른 지점으로 옮기기도 차단)
 drop policy if exists customers_select on public.customers;
 create policy customers_select on public.customers
-  for select to authenticated using (true);
+  for select to authenticated using (public.can_access_branch(branch_code));
 
 drop policy if exists customers_insert on public.customers;
 create policy customers_insert on public.customers
-  for insert to authenticated with check (public.is_staff());
+  for insert to authenticated with check (public.is_staff() and public.can_access_branch(branch_code));
 
 drop policy if exists customers_update on public.customers;
 create policy customers_update on public.customers
-  for update to authenticated using (public.is_staff()) with check (public.is_staff());
+  for update to authenticated
+  using (public.is_staff() and public.can_access_branch(branch_code))
+  with check (public.is_staff() and public.can_access_branch(branch_code));
 
 drop policy if exists customers_delete on public.customers;
 create policy customers_delete on public.customers
   for delete to authenticated using (public.is_admin());
 
--- installations: 조회는 전원, 쓰기는 staff
+-- installations: 조회는 담당 지점 범위, 쓰기는 staff + 담당 지점(USING·WITH CHECK — 다른 지점으로 옮기기도 차단)
 drop policy if exists installations_select on public.installations;
 create policy installations_select on public.installations
-  for select to authenticated using (true);
+  for select to authenticated using (public.can_access_branch(branch_code));
 
 drop policy if exists installations_insert on public.installations;
 create policy installations_insert on public.installations
-  for insert to authenticated with check (public.is_staff());
+  for insert to authenticated with check (public.is_staff() and public.can_access_branch(branch_code));
 
 drop policy if exists installations_update on public.installations;
 create policy installations_update on public.installations
-  for update to authenticated using (public.is_staff()) with check (public.is_staff());
+  for update to authenticated
+  using (public.is_staff() and public.can_access_branch(branch_code))
+  with check (public.is_staff() and public.can_access_branch(branch_code));
 
 drop policy if exists installations_delete on public.installations;
 create policy installations_delete on public.installations
@@ -440,10 +471,30 @@ create policy user_roles_update_admin on public.user_roles
   using (public.is_admin() and user_id <> auth.user_id())
   with check (public.is_admin() and user_id <> auth.user_id());
 
--- audit_logs: 로그인 사용자 조회 가능, API 로는 쓰기 불가 (트리거가 기록)
+-- audit_logs: 조회는 admin 만(지점 계정이 다른 지점 데이터를 보지 않도록), API 로는 쓰기 불가 (트리거가 기록)
 drop policy if exists audit_logs_select on public.audit_logs;
 create policy audit_logs_select on public.audit_logs
+  for select to authenticated using (public.is_admin());
+
+-- branches·vehicles: 로그인 사용자 읽기 전용, 쓰기 정책은 admin 만(grant 는 select 만 — 변경은 SQL Editor)
+alter table public.branches enable row level security;
+alter table public.vehicles enable row level security;
+
+drop policy if exists branches_select on public.branches;
+create policy branches_select on public.branches
   for select to authenticated using (true);
+
+drop policy if exists branches_write_admin on public.branches;
+create policy branches_write_admin on public.branches
+  for all to authenticated using (public.is_admin()) with check (public.is_admin());
+
+drop policy if exists vehicles_select on public.vehicles;
+create policy vehicles_select on public.vehicles
+  for select to authenticated using (true);
+
+drop policy if exists vehicles_write_admin on public.vehicles;
+create policy vehicles_write_admin on public.vehicles
+  for all to authenticated using (public.is_admin()) with check (public.is_admin());
 
 alter table public.access_logs enable row level security;
 
@@ -460,6 +511,7 @@ grant select on public.access_logs, public.user_directory, public.user_accounts 
 grant usage on schema public to authenticated;
 grant all on public.customers, public.installations, public.budget_entries to authenticated;
 grant select on public.user_roles, public.audit_logs to authenticated;
+grant select on public.branches, public.vehicles to authenticated;
 -- 회원관리 탭의 역할 변경용 — 실제 허용 여부는 위 user_roles_*_admin 정책이 판단한다.
 grant insert, update on public.user_roles to authenticated;
 

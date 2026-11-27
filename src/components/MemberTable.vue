@@ -3,9 +3,10 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { KeyRound, Loader2, Plus, Search, Trash2, Users } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 import { apiFetch, dataMode } from '@/lib/api'
-import { currentUser } from '@/lib/auth-state'
+import { currentUser, mockUserId } from '@/lib/auth-state'
+import { branches } from '@/lib/branches'
 import { formatDateTime, formatDay, parseApi } from '@/lib/format'
-import { t } from '@/lib/i18n'
+import { lang, t } from '@/lib/i18n'
 import MemberFormModal from '@/components/MemberFormModal.vue'
 import PasswordChangeModal from '@/components/PasswordChangeModal.vue'
 import TablePagination from '@/components/TablePagination.vue'
@@ -45,8 +46,16 @@ const roleCounts = computed(() => {
 
 /** 본인 계정은 권한을 바꿀 수 없다 — 마지막 admin 이 스스로 권한을 잃는 사고 방지(DB 정책과 동일). */
 function isSelf(member: MemberAccount): boolean {
-  return !!currentUser.value && member.userId === currentUser.value.id
+  const selfId = currentUser.value?.id ?? mockUserId
+  return !!selfId && member.userId === selfId
 }
+
+// 담당 지점 선택지 — '' = 전 지점, 그 밖은 branches 마스터 전체(지점·본사·거점)
+const branchOptions = computed(() => [
+  { value: '', label: t('member.branchAll') },
+  ...branches.map((b) => ({ value: b.code, label: `${b.code} · ${lang.value === 'ko' ? b.nameKo : b.nameId}` })),
+])
+const branchLabel = (code: string) => branchOptions.value.find((o) => o.value === code)?.label ?? code
 
 async function load() {
   loading.value = true
@@ -101,7 +110,7 @@ async function onRoleChange(member: MemberAccount, event: Event) {
       await apiFetch(`/mobil-press/members/${member.userId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role: next }),
+        body: JSON.stringify({ role: next, branchCode: member.branchCode ?? '' }),
       }),
     )
     member.role = next
@@ -109,6 +118,38 @@ async function onRoleChange(member: MemberAccount, event: Event) {
   } catch (error) {
     revert()
     toast.error(error instanceof Error ? error.message : t('member.roleUpdateFail'))
+  } finally {
+    savingId.value = ''
+  }
+}
+
+async function onBranchChange(member: MemberAccount, event: Event) {
+  const select = event.target as HTMLSelectElement
+  const next = select.value
+  const prev = member.branchCode ?? ''
+  const revert = () => {
+    select.value = prev
+  }
+  if (next === prev) return
+  if (!window.confirm(t('member.confirmBranch', { name: member.email, branch: branchLabel(next) }))) {
+    revert()
+    return
+  }
+  savingId.value = member.userId
+  try {
+    // user_roles 는 역할·지점을 한 행에 두므로 현재 역할과 함께 보냅니다(RLS 가 admin·본인 아님을 재검증)
+    await parseApi(
+      await apiFetch(`/mobil-press/members/${member.userId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: member.role, branchCode: next }),
+      }),
+    )
+    member.branchCode = next
+    toast.success(t('member.branchUpdated'))
+  } catch (error) {
+    revert()
+    toast.error(error instanceof Error ? error.message : t('member.branchUpdateFail'))
   } finally {
     savingId.value = ''
   }
@@ -207,9 +248,9 @@ onMounted(load)
     </div>
 
     <section v-else class="rounded-lg border border-border bg-card">
-      <p class="border-b border-border px-4 py-2.5 text-xs text-muted-foreground">{{ t('member.hint') }}</p>
+      <p class="border-b border-border px-4 py-2.5 text-xs text-muted-foreground">{{ t('member.hint') }} {{ t('member.branchHint') }}</p>
       <div class="relative overflow-x-auto">
-        <table class="asm-table w-full min-w-180 text-left text-sm">
+        <table class="asm-table w-full min-w-220 text-left text-sm">
           <thead>
             <tr>
               <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">{{ t('th.account') }}</th>
@@ -217,12 +258,13 @@ onMounted(load)
               <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">{{ t('member.joinedAt') }}</th>
               <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">{{ t('member.lastLogin') }}</th>
               <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">{{ t('member.role') }}</th>
+              <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">{{ t('member.branch') }}</th>
               <th scope="col" class="whitespace-nowrap px-4 py-3 text-right font-medium">{{ t('th.action') }}</th>
             </tr>
           </thead>
           <tbody>
             <tr v-if="!filtered.length">
-              <td colspan="6" class="px-4 py-14 text-center text-muted-foreground">
+              <td colspan="7" class="px-4 py-14 text-center text-muted-foreground">
                 <Users class="mx-auto mb-2 h-8 w-8 opacity-40" />
                 {{ t('member.empty') }}
               </td>
@@ -247,13 +289,26 @@ onMounted(load)
                     :disabled="isSelf(member) || savingId === member.userId"
                     :title="isSelf(member) ? t('member.selfHint') : t('member.role')"
                     :aria-label="`${t('member.role')} · ${member.name || member.email}`"
-                    class="h-8 rounded-md border border-border bg-card px-2 text-xs text-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:bg-secondary disabled:opacity-60"
+                    class="h-11 rounded-md border border-border bg-card px-2 text-xs text-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:bg-secondary disabled:opacity-60 sm:h-8"
                     @change="onRoleChange(member, $event)"
                   >
                     <option v-for="r in USER_ROLES" :key="r" :value="r">{{ t(`role.${r}`) }}</option>
                   </select>
                   <Loader2 v-if="savingId === member.userId" class="h-4 w-4 animate-spin text-muted-foreground" />
                 </div>
+              </td>
+              <td class="px-4 py-3">
+                <select
+                  :value="member.branchCode ?? ''"
+                  :data-member-branch="member.userId"
+                  :disabled="isSelf(member) || savingId === member.userId"
+                  :title="isSelf(member) ? t('member.selfHint') : t('member.branch')"
+                  :aria-label="`${t('member.branch')} · ${member.name || member.email}`"
+                  class="h-11 rounded-md border border-border bg-card px-2 text-xs text-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:bg-secondary disabled:opacity-60 sm:h-8"
+                  @change="onBranchChange(member, $event)"
+                >
+                  <option v-for="o in branchOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
+                </select>
               </td>
               <td class="px-4 py-3">
                 <div class="flex items-center justify-end gap-1">
